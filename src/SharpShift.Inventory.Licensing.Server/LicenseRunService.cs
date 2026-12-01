@@ -31,7 +31,7 @@ public sealed class RedisRunTokenReplayStore(IDatabase database) : IRunTokenRepl
     private static string Key(string runNonce) => $"sharpshift:license:run:{runNonce}";
 }
 
-public sealed class LicenseRunService(ECDsa signingKey, LicenseValidator validator, IRunTokenReplayStore replayStore)
+public sealed partial class LicenseRunService(ECDsa signingKey, LicenseValidator validator, IRunTokenReplayStore replayStore)
 {
     private static readonly TimeSpan MaximumTokenLifetime = TimeSpan.FromMinutes(5);
     private readonly ECDsa _signingKey = signingKey ?? throw new ArgumentNullException(nameof(signingKey));
@@ -44,7 +44,7 @@ public sealed class LicenseRunService(ECDsa signingKey, LicenseValidator validat
             || request.License is null
             || string.IsNullOrWhiteSpace(request.LicenseId)
             || !string.Equals(request.LicenseId, request.License.LicenseId, StringComparison.Ordinal)
-            || !Regex.IsMatch(request.RunNonce ?? string.Empty, "\\A[0-9a-f]{64}\\z", RegexOptions.CultureInvariant)
+            || !GetRunTokenPattern().IsMatch(request.RunNonce ?? string.Empty)
             || !_validator.IsLicenseValid(request.License, now, "inventory")
             || !_validator.IsStatusValid(status, request.LicenseId, now))
         {
@@ -76,7 +76,7 @@ public sealed class LicenseRunService(ECDsa signingKey, LicenseValidator validat
         if (token is null
             || request is null
             || string.IsNullOrWhiteSpace(request.OutputSha256)
-            || !Regex.IsMatch(request.OutputSha256, "\\A[0-9a-f]{64}\\z", RegexOptions.CultureInvariant)
+            || !GetRunTokenPattern().IsMatch(request.OutputSha256)
             || !_validator.IsRunTokenValid(token, request.LicenseId, request.RunNonce, now, MaximumTokenLifetime)
             || !_validator.IsStatusValid(status, request.LicenseId, now))
         {
@@ -102,4 +102,7 @@ public sealed class LicenseRunService(ECDsa signingKey, LicenseValidator validat
         };
         return receipt with { Signature = LicenseSignature.Sign(LicenseSignature.GetPayload(receipt), _signingKey) };
     }
+
+    [GeneratedRegex("\\A[0-9a-f]{64}\\z", RegexOptions.Compiled | RegexOptions.CultureInvariant)]
+    private static partial Regex GetRunTokenPattern();
 }
