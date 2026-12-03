@@ -42,10 +42,11 @@ Keep `issuer-private.pem` in a managed key vault or protected issuer environment
 
 ### License, status, and token flow
 
-A license JSON document contains `licenseId`, `customerId`, `contractorId`, `issuedAt`, `expiresAt`, `scopes`, and a Base64 ECDSA signature. The current CLI requires the `inventory` scope. The issuer creates licenses and signed status files:
+A license JSON document contains `licenseId`, `customerId`, `contractorId`, `issuedAt`, `expiresAt`, `scopes`, and a Base64 ECDSA signature. `contractorId` is a string for contractor-assisted purchases and JSON `null` for direct purchases. Both values are included in the signed payload. The current CLI requires the `inventory` scope. The issuer creates licenses and signed status files:
 
 ```powershell
 dotnet run --project src/SharpShift.Inventory.Licensing.Issuer -- license <private-key.pem> <customer-id> <contractor-id> <expires-at-ISO-8601> <license.json>
+dotnet run --project src/SharpShift.Inventory.Licensing.Issuer -- license-direct <private-key.pem> <customer-id> <expires-at-ISO-8601> <license.json>
 dotnet run --project src/SharpShift.Inventory.Licensing.Issuer -- status <private-key.pem> <entries.json> <origin-one\status.json> <origin-two\status.json>
 ```
 

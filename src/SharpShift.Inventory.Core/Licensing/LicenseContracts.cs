@@ -8,7 +8,7 @@ public sealed record LicenseDocument
 {
     public string LicenseId { get; init; } = string.Empty;
     public string CustomerId { get; init; } = string.Empty;
-    public string ContractorId { get; init; } = string.Empty;
+    public string? ContractorId { get; init; }
     public DateTimeOffset IssuedAt { get; init; }
     public DateTimeOffset ExpiresAt { get; init; }
     public IReadOnlyList<string> Scopes { get; init; } = [];
@@ -173,6 +173,7 @@ public sealed class LicenseVerifier(ECDsa publicKey) : IDisposable
     public static ECDsa LoadPublicKey(string subjectPublicKeyInfoPem)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(subjectPublicKeyInfoPem);
+
         var key = ECDsa.Create();
         try
         {

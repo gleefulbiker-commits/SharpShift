@@ -15,7 +15,7 @@ public sealed class LicenseValidator(LicenseVerifier verifier)
 
         return !string.IsNullOrWhiteSpace(license.LicenseId)
             && !string.IsNullOrWhiteSpace(license.CustomerId)
-            && !string.IsNullOrWhiteSpace(license.ContractorId)
+            && (license.ContractorId is null || !string.IsNullOrWhiteSpace(license.ContractorId))
             && license.ExpiresAt > license.IssuedAt
             && license.IssuedAt <= now + ClockSkew
             && license.ExpiresAt > now

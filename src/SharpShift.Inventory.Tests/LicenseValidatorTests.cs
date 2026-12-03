@@ -32,6 +32,28 @@ public sealed class LicenseValidatorTests
     }
 
     [Test]
+    public void IsLicenseValid_AcceptsNullContractorAndRejectsWhitespaceOrTampering()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var verifier = new LicenseVerifier(ECDsa.Create(key.ExportParameters(false)));
+        var validator = new LicenseValidator(verifier);
+        var now = DateTimeOffset.UtcNow;
+        var license = Sign(new LicenseDocument
+        {
+            LicenseId = "license-direct",
+            CustomerId = "customer-1",
+            ContractorId = null,
+            IssuedAt = now.AddMinutes(-1),
+            ExpiresAt = now.AddDays(1),
+            Scopes = ["inventory"]
+        }, key);
+
+        Assert.That(validator.IsLicenseValid(license, now, "inventory"), Is.True);
+        Assert.That(validator.IsLicenseValid(license with { ContractorId = " " }, now, "inventory"), Is.False);
+        Assert.That(validator.IsLicenseValid(license with { ContractorId = "contractor-1" }, now, "inventory"), Is.False);
+    }
+
+    [Test]
     public void IsStatusValid_RejectsRevokedStaleTamperedAndDuplicateEntries()
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);

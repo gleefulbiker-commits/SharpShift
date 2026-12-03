@@ -13,7 +13,8 @@ try
 {
     return args[0] switch
     {
-        "license" => await IssueLicenseAsync(args, jsonOptions),
+        "license" => await IssueLicenseAsync(args, false, jsonOptions),
+        "license-direct" => await IssueLicenseAsync(args, true, jsonOptions),
         "status" => await GenerateStatusAsync(args, jsonOptions),
         _ => PrintUsageAndFail()
     };
@@ -24,9 +25,12 @@ catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or J
     return 2;
 }
 
-static async Task<int> IssueLicenseAsync(string[] args, JsonSerializerOptions jsonOptions)
+static async Task<int> IssueLicenseAsync(string[] args, bool directPurchase, JsonSerializerOptions jsonOptions)
 {
-    if (args.Length != 6 || !DateTimeOffset.TryParse(args[4], out var expiresAt))
+    var expectedArgumentCount = directPurchase ? 5 : 6;
+    var expiresAtArgumentIndex = directPurchase ? 3 : 4;
+    var outputArgumentIndex = directPurchase ? 4 : 5;
+    if (args.Length != expectedArgumentCount || !DateTimeOffset.TryParse(args[expiresAtArgumentIndex], out var expiresAt))
         return PrintUsageAndFail();
 
     using var signingKey = LoadSigningKey(args[1]);
@@ -34,16 +38,20 @@ static async Task<int> IssueLicenseAsync(string[] args, JsonSerializerOptions js
     {
         LicenseId = Guid.NewGuid().ToString("N"),
         CustomerId = args[2],
-        ContractorId = args[3],
+        ContractorId = directPurchase ? null : args[3],
         IssuedAt = DateTimeOffset.UtcNow,
         ExpiresAt = expiresAt.ToUniversalTime(),
         Scopes = ["inventory"]
     };
-    if (string.IsNullOrWhiteSpace(license.CustomerId) || string.IsNullOrWhiteSpace(license.ContractorId) || license.ExpiresAt <= license.IssuedAt)
-        throw new ArgumentException("Customer, contractor, and a future expiry are required.");
+    if (string.IsNullOrWhiteSpace(license.CustomerId)
+        || (!directPurchase && string.IsNullOrWhiteSpace(license.ContractorId))
+        || license.ExpiresAt <= license.IssuedAt)
+    {
+        throw new ArgumentException("A customer and future expiry are required; contractor-assisted licenses also require a contractor.");
+    }
 
     license = license with { Signature = LicenseSignature.Sign(LicenseSignature.GetPayload(license), signingKey) };
-    await File.WriteAllTextAsync(args[5], JsonSerializer.Serialize(license, jsonOptions));
+    await File.WriteAllTextAsync(args[outputArgumentIndex], JsonSerializer.Serialize(license, jsonOptions));
     return 0;
 }
 
@@ -103,5 +111,6 @@ static void PrintUsage()
 {
     Console.Error.WriteLine("Usage:");
     Console.Error.WriteLine("  license <private-key.pem> <customer-id> <contractor-id> <expires-at-ISO-8601> <output.json>");
+    Console.Error.WriteLine("  license-direct <private-key.pem> <customer-id> <expires-at-ISO-8601> <output.json>");
     Console.Error.WriteLine("  status <private-key.pem> <entries.json> <output-origin-1> <output-origin-2> [additional-origins ...]");
 }
