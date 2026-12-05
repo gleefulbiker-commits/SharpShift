@@ -68,7 +68,6 @@ namespace SharpShift.Inventory.Tests
                     string.Empty,
                     "inventory.json",
                     discoverer,
-                    retryAttempts: 0,
                     clean: false,
                     licenseAuthorizationClient: new TestLicenseAuthorizationClient());
 
@@ -121,7 +120,6 @@ namespace SharpShift.Inventory.Tests
                     string.Empty,
                     "inventory.json",
                     discoverer,
-                    retryAttempts: 0,
                     clean: false,
                     licenseAuthorizationClient: new TestLicenseAuthorizationClient());
 
@@ -173,7 +171,6 @@ namespace SharpShift.Inventory.Tests
                     string.Empty,
                     "inventory.json",
                     discoverer,
-                    retryAttempts: 0,
                     clean: false,
                     licenseAuthorizationClient: new TestLicenseAuthorizationClient());
 

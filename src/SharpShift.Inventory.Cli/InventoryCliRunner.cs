@@ -32,7 +32,6 @@ namespace SharpShift.Inventory.Cli
             string tfvcUrlsPath,
             string outputFile,
             ISolutionDiscoverer? solutionDiscoverer = null,
-            int retryAttempts = 0,
             bool clean = false,
             ILicenseAuthorizationClient? licenseAuthorizationClient = null)
         {
@@ -117,7 +116,7 @@ namespace SharpShift.Inventory.Cli
                 var fullPath = Path.Combine(rootPath, outputFile);
                 if (Directory.Exists(fullPath))
                 {
-                    logger.LogError("Output path is a directory: {FullPath}", fullPath);
+                    logger!.LogError("Output path is a directory: {FullPath}", fullPath);
                     Console.Error.WriteLine($"Output path is a directory: {fullPath}");
                     return 2;
                 }
@@ -130,7 +129,7 @@ namespace SharpShift.Inventory.Cli
                 }
                 catch (LicenseAuthorizationException ex)
                 {
-                    logger.LogError(ex, "Inventory output signing failed. No output file was written.");
+                    logger!.LogError(ex, "Inventory output signing failed. No output file was written.");
                     return 4;
                 }
 
@@ -164,7 +163,7 @@ namespace SharpShift.Inventory.Cli
 
             foreach (var repoUrl in intersection)
             {
-                LogMessages.DuplicateSolutionDiscovery(logger, repoUrl);
+                LogMessages.DuplicateSolutionDiscovery(logger, repoUrl!);
                 remoteRepoEntries.RemoveAll(entry => string.Equals(entry.RepoUrl, repoUrl, StringComparison.OrdinalIgnoreCase) && string.Equals(entry.Source, remoteRepoSource, StringComparison.OrdinalIgnoreCase));
             }
 

@@ -15,7 +15,6 @@ public sealed class LicenseValidator(LicenseVerifier verifier)
 
         return !string.IsNullOrWhiteSpace(license.LicenseId)
             && !string.IsNullOrWhiteSpace(license.CustomerId)
-            && (license.ContractorId is null || !string.IsNullOrWhiteSpace(license.ContractorId))
             && license.ExpiresAt > license.IssuedAt
             && license.IssuedAt <= now + ClockSkew
             && license.ExpiresAt > now
@@ -48,6 +47,7 @@ public sealed class LicenseValidator(LicenseVerifier verifier)
         ArgumentNullException.ThrowIfNull(token);
         ArgumentException.ThrowIfNullOrWhiteSpace(licenseId);
         ArgumentException.ThrowIfNullOrWhiteSpace(runNonce);
+
         if (maximumLifetime <= TimeSpan.Zero)
             return false;
 
@@ -65,6 +65,7 @@ public sealed class LicenseValidator(LicenseVerifier verifier)
         ArgumentNullException.ThrowIfNull(receipt);
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(customerId);
+
         if (string.IsNullOrWhiteSpace(receipt.OutputSha256)
             || string.IsNullOrWhiteSpace(request.OutputSha256)
             || string.IsNullOrWhiteSpace(receipt.Signature))

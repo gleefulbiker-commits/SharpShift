@@ -159,18 +159,18 @@ public sealed class LicenseVerifier(ECDsa publicKey) : IDisposable
     public bool VerifyOutputReceiptSignature(SignedOutputReceipt receipt) =>
         LicenseSignature.Verify(LicenseSignature.GetPayload(receipt), receipt.Signature, _publicKey);
 
-    public static ECDsa? LoadEmbeddedPublicKey()
+    public static async Task<ECDsa?> LoadEmbeddedPublicKeyAsync()
     {
         using var stream = typeof(LicenseVerifier).Assembly.GetManifestResourceStream("SharpShift.Inventory.Core.Licensing.license-public-key.pem")
             ?? throw new InvalidOperationException("The embedded licensing public key resource is missing.");
         using var reader = new StreamReader(stream);
-        var pem = reader.ReadToEnd();
+        var pem = await reader.ReadToEndAsync();
         return pem.StartsWith("-----BEGIN PUBLIC KEY-----", StringComparison.Ordinal)
-            ? LoadPublicKey(pem)
+            ? await LoadPublicKeyAsync(pem)
             : null;
     }
 
-    public static ECDsa LoadPublicKey(string subjectPublicKeyInfoPem)
+    public static async Task<ECDsa> LoadPublicKeyAsync(string subjectPublicKeyInfoPem)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(subjectPublicKeyInfoPem);
 

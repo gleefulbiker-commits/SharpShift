@@ -18,6 +18,11 @@ namespace SharpShift
 {
     public static class Program
     {
+        private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+        private static readonly IConfigurationRoot _configuration = new ConfigurationBuilder()
+            .AddJsonFile("appsettings.json", optional: true)
+            .Build();
+
         public static async Task<int> Main(string[] args)
         {
             var services = new ServiceCollection();
@@ -31,7 +36,7 @@ namespace SharpShift
                 });
             });
             services.AddSingleton<ISolutionDiscoverer, SolutionDiscoverer>();
-            using var licenseAuthorizationClient = CreateLicenseAuthorizationClient();
+            using var licenseAuthorizationClient = await CreateLicenseAuthorizationClientAsync();
             if (licenseAuthorizationClient is not null)
                 services.AddSingleton<ILicenseAuthorizationClient>(licenseAuthorizationClient);
 
@@ -48,14 +53,10 @@ namespace SharpShift
                     return 1;
                 }
 
-                var configuration = new ConfigurationBuilder()
-                    .AddJsonFile("appsettings.json", optional: true)
-                    .Build();
-
-                var defaultInventoryFilename = configuration["OutputFilename"] ?? "inventory.json";
-                var defaultAnalysisFilename = configuration["AnalysisOutputFilename"] ?? "analysis.json";
-                var defaultReportBaseFilename = configuration["ReportBaseFilename"] ?? "reports";
-                Environment.SetEnvironmentVariable("GITHUB_ACCOUNTS", configuration["GitHubAccounts"] ?? "alemnor");
+                var defaultInventoryFilename = _configuration["OutputFilename"] ?? "inventory.json";
+                var defaultAnalysisFilename = _configuration["AnalysisOutputFilename"] ?? "analysis.json";
+                var defaultReportBaseFilename = _configuration["ReportBaseFilename"] ?? "reports";
+                Environment.SetEnvironmentVariable("GITHUB_ACCOUNTS", _configuration["GitHubAccounts"] ?? "alemnor");
                 var command = args[0].ToLowerInvariant();
 
                 var result = command switch
@@ -84,9 +85,9 @@ namespace SharpShift
             IServiceProvider provider,
             ILoggerFactory loggerFactory)
         {
-            var (path, output, _, retryAttempts, clean, analyzeCloned, gitUrlsPath, tfvcUrlsPath, _) = ParseArguments(args, defaultOutputFilename, defaultAnalysisFilename);
+            var (path, output, _, clean, analyzeCloned, gitUrlsPath, tfvcUrlsPath, _) = ParseArguments(args, defaultOutputFilename, defaultAnalysisFilename);
 
-            return await ScanRepositories(path, output, retryAttempts, clean, analyzeCloned, gitUrlsPath, tfvcUrlsPath, logger, provider, loggerFactory);
+            return await ScanRepositories(path, output, clean, analyzeCloned, gitUrlsPath, tfvcUrlsPath, logger, provider, loggerFactory);
         }
 
         private static async Task<int> RunAnalysis(
@@ -95,16 +96,15 @@ namespace SharpShift
             string defaultAnalysisFilename,
             ILogger logger)
         {
-            var (path, output, analysisOutput, retryAttempts, clean, analyzeCloned, gitUrlsPath, tfvcUrlsPath, dependencyHealthOptions) = ParseArguments(args, defaultOutputFilename, defaultAnalysisFilename);
+            var (path, output, analysisOutput, clean, analyzeCloned, gitUrlsPath, tfvcUrlsPath, dependencyHealthOptions) = ParseArguments(args, defaultOutputFilename, defaultAnalysisFilename);
 
-            return await AnalyzeEstate(path, output, analysisOutput, retryAttempts, clean, logger, dependencyHealthOptions);
+            return await AnalyzeEstate(path, output, analysisOutput, clean, logger, dependencyHealthOptions);
         }
 
         public static (
             string path,
             string output,
             string analysisOutput,
-            int retryAttempts,
             bool clean,
             bool analyzeCloned,
             string gitUrlsPath,
@@ -114,7 +114,6 @@ namespace SharpShift
             var path = args[1];
             var output = defaultOutputFilename;
             var analysisOutput = defaultAnalysisFilename;
-            var retryAttempts = 0;
             var gitUrlsPath = string.Empty;
             var tfvcUrlsPath = string.Empty;
             var clean = false;
@@ -131,7 +130,6 @@ namespace SharpShift
                 Func<int> handler = token switch
                 {
                     "--output" when i + 1 < args.Length => () => { output = args[i + 1]; return 1; },
-                    "--retry" when i + 1 < args.Length => () => { if (int.TryParse(args[i + 1], out var rr)) retryAttempts = rr; return 1; },
                     "--clean" => () => { clean = true; return 0; },
                     "--analyze-cloned" => () => { analyzeCloned = true; return 0; },
                     "--no-dependency-health" => () => { enableDependencyHealthChecks = false; return 0; },
@@ -155,7 +153,6 @@ namespace SharpShift
                 path,
                 output,
                 analysisOutput,
-                retryAttempts,
                 clean,
                 analyzeCloned,
                 gitUrlsPath,
@@ -233,7 +230,6 @@ namespace SharpShift
         public static async Task<int> ScanRepositories(
             string path,
             string output,
-            int retryAttempts,
             bool clean,
             bool analyzeCloned,
             string gitUrlsPath,
@@ -255,7 +251,6 @@ namespace SharpShift
                 tfvcUrlsPath,
                 output,
                 sol,
-                retryAttempts,
                 clean,
                 licenseAuthorizationClient);
         }
@@ -264,7 +259,6 @@ namespace SharpShift
             string path,
             string output,
             string analysisOutput,
-            int retryAttempts,
             bool clean,
             ILogger logger,
             DependencyHealthCheckOptions dependencyHealthOptions)
@@ -349,12 +343,14 @@ namespace SharpShift
             return 0; // All commands succeeded
         }
 
-        private static LicenseAuthorizationClient? CreateLicenseAuthorizationClient()
+        private static async Task<LicenseAuthorizationClient?> CreateLicenseAuthorizationClientAsync()
         {
-            var licensePath = Environment.GetEnvironmentVariable("SHARPSHIFT_LICENSE_FILE");
-            var primaryStatusUrl = Environment.GetEnvironmentVariable("SHARPSHIFT_LICENSE_STATUS_PRIMARY_URL");
-            var secondaryStatusUrl = Environment.GetEnvironmentVariable("SHARPSHIFT_LICENSE_STATUS_SECONDARY_URL");
-            var verificationUrl = Environment.GetEnvironmentVariable("SHARPSHIFT_LICENSE_VERIFICATION_URL");
+            // Read configuration from configuration file
+
+            var licensePath = _configuration["SHARPSHIFT_LICENSE_FILE"];
+            var primaryStatusUrl = _configuration["SHARPSHIFT_LICENSE_STATUS_PRIMARY_URL"];
+            var secondaryStatusUrl = _configuration["SHARPSHIFT_LICENSE_STATUS_SECONDARY_URL"];
+            var verificationUrl = _configuration["SHARPSHIFT_LICENSE_VERIFICATION_URL"];
 
             if (string.IsNullOrWhiteSpace(licensePath)
                 || !TryCreateBaseUri(primaryStatusUrl, out var primaryStatusUri)
@@ -367,7 +363,7 @@ namespace SharpShift
             System.Security.Cryptography.ECDsa? publicKey;
             try
             {
-                publicKey = LicenseVerifier.LoadEmbeddedPublicKey();
+                publicKey = await LicenseVerifier.LoadEmbeddedPublicKeyAsync();
             }
             catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or ArgumentException)
             {

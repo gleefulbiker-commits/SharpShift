@@ -77,6 +77,28 @@ Set these environment variables for each verification-service instance:
 
 Run at least two service instances behind a redundant HTTPS gateway and use a highly available Redis deployment. Redis unavailability blocks token issuance/output signing rather than allowing offline use. The status-list publisher must refresh both CDN origins at least hourly. The self-hosted service, CDN, Redis, TLS gateway, and managed-key-vault deployment are operational resources and must be provisioned by the operator.
 
+### Local development Redis
+
+For local debugging, run Redis in Docker (Docker Desktop with Linux containers). The Debug build of the licensing server uses `localhost:6379`.
+
+```powershell
+docker run -d --name sharpshift-redis -p 127.0.0.1:6379:6379 redis:7
+```
+
+Verify that Redis responds (expected output: `PONG`) and that the port is reachable:
+
+```powershell
+docker exec sharpshift-redis redis-cli ping
+Test-NetConnection 127.0.0.1 -Port 6379
+```
+
+After a restart of Docker or the machine, start the existing container with `docker start sharpshift-redis`.
+
+This unauthenticated instance is bound to loopback for development only. Production requires a secured, highly available Redis deployment (for example, [Azure Managed Redis](https://learn.microsoft.com/en-us/azure/redis/quickstart-create-managed-redis)). In Debug builds, `Program.cs` overrides `SHARPSHIFT_LICENSE_REDIS_CONNECTION`; change that override to use a different endpoint.
+
+This setup is for local testing, not production. Redis holds replay-protection state for your licensing service; losing that state can affect protection for outstanding tokens. Production needs an appropriately secured, highly available Redis deployment.
+If you’d rather host it in Azure, Microsoft offers [Azure Managed Redis](https://learn.microsoft.com/en-us/azure/redis/quickstart-create-managed-redis). That requires networking and authentication configuration, and the Debug override in Program.cs would need to be removed or changed so the app can use its endpoint.
+
 ## Other notes
 - MSBuild evaluation is best-effort; environments without MSBuild fall back to XML parsing.
 - Dependency health checks are best-effort and non-fatal. Network/API failures are logged as warnings and do not stop analysis.
