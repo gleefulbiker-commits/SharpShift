@@ -28,7 +28,7 @@ internal sealed class MarkdownReportWriter : IReportWriter
         var files = new List<string>();
         foreach (var solution in data.Solutions)
         {
-            var safeName = MakeSafeFileName(solution.SolutionName);
+            var safeName = ReportDataUtils.MakeSafeFileName(solution.SolutionName);
             var outputPath = Path.Combine(options.OutputDirectory, $"{options.BaseFileName}.{safeName}.md");
             var content = BuildPerSolutionMarkdown(solution, data.Analysis);
             await File.WriteAllTextAsync(outputPath, content, cancellationToken);
@@ -599,16 +599,6 @@ internal sealed class MarkdownReportWriter : IReportWriter
 
 
         return string.Join(Environment.NewLine, lines) + Environment.NewLine;
-    }
-
-    private static string MakeSafeFileName(string value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-            return "solution";
-
-        var invalidChars = Path.GetInvalidFileNameChars();
-        var sanitized = new string([.. value.Select(c => invalidChars.Contains(c) ? '_' : c)]);
-        return string.IsNullOrWhiteSpace(sanitized) ? "solution" : sanitized;
     }
 
     private static List<string> BuildRecommendedPriorities(List<string> lines, ProjectAnalysisResult analysis, IEnumerable<SolutionInventory> solutions, List<ProjectInventory> projects)

@@ -251,6 +251,205 @@ namespace SharpShift.Inventory.Core.Utilities
             return ClampScore((sourceControlScore + projectFileScore) / 2);
         }
 
+        public static string MakeSafeFileName(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return "solution";
+
+            var invalidChars = Path.GetInvalidFileNameChars();
+            var sanitized = new string([.. value.Select(c => invalidChars.Contains(c) ? '_' : c)]);
+            return string.IsNullOrWhiteSpace(sanitized) ? "solution" : sanitized;
+        }
+
+        public static ReportDataUtils.ExecutiveRiskAssessmentData BuildExecutiveRiskAssessmentData(
+    IReadOnlyList<SharpShift.Inventory.Core.Models.ProjectInventory> projects,
+    SharpShift.Inventory.Core.Models.ProjectAnalysisResult? analysis)
+        {
+            var severityCounts = ReportDataUtils.InitializeSeverityCounts();
+            var deprecatedCount = 0;
+
+            if (analysis?.RiskFindings.Count > 0)
+            {
+                foreach (var finding in analysis.RiskFindings)
+                {
+                    if (string.Equals(finding.Category, "Dependency.Vulnerability", StringComparison.OrdinalIgnoreCase)
+                        && severityCounts.TryGetValue(finding.Severity, out var count))
+                        severityCounts[finding.Severity]++;
+
+                    if (string.Equals(finding.Category, "Dependency.Deprecated", StringComparison.OrdinalIgnoreCase))
+                        deprecatedCount++;
+                }
+            }
+
+            var vulnerabilityCounts = new VulnerabilitySeverityCounts(
+                severityCounts[RiskSeverity.Critical],
+                severityCounts[RiskSeverity.High],
+                severityCounts[RiskSeverity.Medium],
+                severityCounts[RiskSeverity.Low]);
+
+            var weightedScore = ReportDataUtils.ComputeWeightedRiskScore(vulnerabilityCounts);
+            var overallRisk = ReportDataUtils.GetOverallRiskLabel(weightedScore);
+            var outOfSupportFrameworkProjects = ReportDataUtils.GetOutOfSupportFrameworkProjects(projects);
+            var legacyProjectFiles = ReportDataUtils.CountLegacyProjectFiles(projects);
+
+            return new ReportDataUtils.ExecutiveRiskAssessmentData(
+                overallRisk,
+                vulnerabilityCounts,
+                deprecatedCount,
+                weightedScore,
+                outOfSupportFrameworkProjects,
+                legacyProjectFiles);
+        }
+
+        public static List<ReportDataUtils.TopFinding> BuildTopFindings(IReadOnlyList<ProjectInventory> projects, ProjectAnalysisResult? analysis)
+        {
+            if (analysis?.RiskFindings.Count is not > 0)
+                return [];
+
+            var dependencyFindings = analysis.RiskFindings
+                .Where(r => r.Category.StartsWith("Dependency.", StringComparison.OrdinalIgnoreCase))
+                .Select(r =>
+                {
+                    var packageId = string.IsNullOrWhiteSpace(r.PackageId)
+                        ? TryParsePackageId(r.Description)
+                        : r.PackageId!;
+                    var packageVersion = string.IsNullOrWhiteSpace(r.PackageVersion)
+                        ? TryParsePackageVersion(r.Description)
+                        : r.PackageVersion;
+                    var advisoryId = string.IsNullOrWhiteSpace(r.AdvisoryId)
+                        ? TryParseAdvisoryId(r.Evidence)
+                        : r.AdvisoryId;
+
+                    return new
+                    {
+                        Finding = r,
+                        PackageId = packageId,
+                        PackageVersion = packageVersion,
+                        AdvisoryId = advisoryId
+                    };
+                })
+                .Where(x => !string.IsNullOrWhiteSpace(x.PackageId))
+                .ToList();
+
+            if (dependencyFindings.Count == 0)
+                return [];
+
+            return [..dependencyFindings
+            .GroupBy(x => x.PackageId!, StringComparer.OrdinalIgnoreCase)
+            .Select(group =>
+            {
+                var versions = group
+                    .Select(x => x.PackageVersion)
+                    .Where(v => !string.IsNullOrWhiteSpace(v))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(v => v, StringComparer.OrdinalIgnoreCase)
+                    .Cast<string>()
+                    .ToList();
+
+                var advisories = group
+                    .Where(x => !string.IsNullOrWhiteSpace(x.AdvisoryId))
+                    .Select(x => new ReportDataUtils.AdvisoryReference(x.AdvisoryId!, x.Finding.CvssScore))
+                    .Distinct()
+                    .OrderBy(a => a.AdvisoryId, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                var categories = group
+                    .GroupBy(x => x.Finding.Category, StringComparer.OrdinalIgnoreCase)
+                    .Select(g => new ReportDataUtils.CategorySummary(g.Key, g.Count()))
+                    .OrderByDescending(x => x.Count)
+                    .ThenBy(x => x.Category, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                var highestSeverity = group.Max(x => x.Finding.Severity);
+                var affectedProjects = CountAffectedProjects(projects, group.Key);
+                var recommendation = BuildTopFindingRecommendation(group.Key, highestSeverity, versions);
+                var rankScore = (group.Count() * 2) + (int)highestSeverity * 3 + (affectedProjects * 2);
+
+                return new ReportDataUtils.TopFinding(
+                    group.Key,
+                    affectedProjects,
+                    versions,
+                    advisories,
+                    categories,
+                    highestSeverity,
+                    recommendation,
+                    rankScore);
+            })
+            .OrderByDescending(x => x.RankScore)
+            .ThenByDescending(x => x.AffectedProjects)
+            .ThenBy(x => x.PackageId, StringComparer.OrdinalIgnoreCase)
+            .Take(10)];
+        }
+
+        public static ReportDataUtils.ModernizationScorecardData BuildModernizationScorecard(
+            IReadOnlyList<SolutionInventory> solutions,
+            IReadOnlyList<ProjectInventory> projects,
+            ProjectAnalysisResult? analysis)
+        {
+
+            var frameworkCurrency = ReportDataUtils.ClampScore(ReportDataUtils.ComputeFrameworkCurrencyScore(projects));
+            var packageHealth = ReportDataUtils.ClampScore(ReportDataUtils.ComputePackageHealthScore(analysis));
+            var securityPosture = ReportDataUtils.ClampScore(ReportDataUtils.ComputeSecurityPostureScore(analysis));
+            var dependencyHygiene = ReportDataUtils.ClampScore(ReportDataUtils.ComputeDependencyHygieneScore(projects, analysis));
+            var repositoryModernity = ReportDataUtils.ClampScore(ReportDataUtils.ComputeRepositoryModernityScore(solutions, projects));
+            var overallScore = ReportDataUtils.ClampScore(ReportDataUtils.ComputeOverallModernizationScore(frameworkCurrency, packageHealth, securityPosture, dependencyHygiene, repositoryModernity));
+
+            return new ReportDataUtils.ModernizationScorecardData(
+                frameworkCurrency,
+                packageHealth,
+                securityPosture,
+                dependencyHygiene,
+                repositoryModernity,
+                overallScore);
+        }
+
+        private static int CountAffectedProjects(IReadOnlyList<ProjectInventory> projects, string packageId)
+        {
+            return projects
+                .Where(project => project.Dependencies.Any(d =>
+                    string.Equals(d.DependencyType, "Package", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(d.Name, packageId, StringComparison.OrdinalIgnoreCase)))
+                .Select(project => string.IsNullOrWhiteSpace(project.ProjectPath) ? project.ProjectName : project.ProjectPath)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count();
+        }
+
+        private static string BuildTopFindingRecommendation(string packageId, RiskSeverity highestSeverity, List<string> versions)
+        {
+            if (highestSeverity >= RiskSeverity.High)
+                return $"Upgrade {packageId} to the latest secure release as soon as possible.";
+
+            if (versions.Count > 1)
+                return $"Standardize {packageId} to a single supported version.";
+
+            return $"Review {packageId} and plan remediation in the next maintenance cycle.";
+        }
+
+        private static string? TryParsePackageId(string? description)
+        {
+            if (string.IsNullOrWhiteSpace(description))
+                return null;
+
+            var parts = description.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length > 0 ? parts[0] : null;
+        }
+
+        private static string? TryParsePackageVersion(string? description)
+        {
+            if (string.IsNullOrWhiteSpace(description))
+                return null;
+
+            var parts = description.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length > 1 ? parts[1].TrimEnd(':') : null;
+        }
+
+        private static string? TryParseAdvisoryId(string? evidence)
+        {
+            if (string.IsNullOrWhiteSpace(evidence))
+                return null;
+
+            return evidence.Split('|', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        }
 
         public readonly record struct ExecutiveRiskAssessmentData(
             string OverallRisk,

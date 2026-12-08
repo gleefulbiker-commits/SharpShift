@@ -174,8 +174,8 @@ namespace SharpShift
                 AnalysisFileName = defaultAnalysisFilename,
                 BaseFileName = defaultReportBaseFilename,
                 Format = ReportFormat.Markdown,
-                GenerateCombined = true,
-                GeneratePerSolution = true
+                GenerateCombined = false,
+                GeneratePerSolution = false
             };
 
             var combinedSpecified = false;

@@ -32,7 +32,7 @@ using System.Text.RegularExpressions;
     Environment.SetEnvironmentVariable("SHARPSHIFT_LICENSE_PUBLIC_KEY_PATH", "C:\\secure\\license-public-key.pem");
     Environment.SetEnvironmentVariable("SHARPSHIFT_LICENSE_SIGNING_KEY_PATH", "c:/secure/issuer-private.pem");
     Environment.SetEnvironmentVariable("SHARPSHIFT_LICENSE_STATUS_FILE", "C:\\secure\\status.json");
-    Environment.SetEnvironmentVariable("SHARPSHIFT_LICENSE_REDIS_CONNECTION", "localhost:6379");
+    Environment.SetEnvironmentVariable("SHARPSHIFT_LICENSE_REDIS_CONNECTION", "127.0.0.1:6379");
     Environment.SetEnvironmentVariable("KEY_VAULT_NAME", "sharpshift-kv");
     Environment.SetEnvironmentVariable("PUBLIC_KEY_NAME", "public-key-pem");
     Environment.SetEnvironmentVariable("PRIVATE_KEY_NAME", "private-key-pem");
