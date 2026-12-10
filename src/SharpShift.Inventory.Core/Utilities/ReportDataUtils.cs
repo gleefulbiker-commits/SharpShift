@@ -262,8 +262,8 @@ namespace SharpShift.Inventory.Core.Utilities
         }
 
         public static ReportDataUtils.ExecutiveRiskAssessmentData BuildExecutiveRiskAssessmentData(
-    IReadOnlyList<SharpShift.Inventory.Core.Models.ProjectInventory> projects,
-    SharpShift.Inventory.Core.Models.ProjectAnalysisResult? analysis)
+            IReadOnlyList<SharpShift.Inventory.Core.Models.ProjectInventory> projects,
+            SharpShift.Inventory.Core.Models.ProjectAnalysisResult? analysis)
         {
             var severityCounts = ReportDataUtils.InitializeSeverityCounts();
             var deprecatedCount = 0;
