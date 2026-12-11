@@ -1,13 +1,57 @@
 using System.IO;
+using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using SharpShift.Inventory.Core.Models;
+using SharpShift.Inventory.Core.Licensing;
+using SharpShift.Inventory.Core.Utilities;
+using SharpShift.Inventory.Discovery;
 
 namespace SharpShift.Inventory.Tests
 {
     public class CliScanSampleTests
     {
+        [Test]
+        public async Task InventoryCliRunner_InvalidPath_ReturnsNotFoundCode()
+        {
+            var code = await SharpShift.Inventory.Cli.InventoryCliRunner.RunAsync(
+                NullLogger.Instance,
+                "Z:\\path-that-does-not-exist-for-tests",
+                "inventory.json",
+                string.Empty,
+                string.Empty);
+
+            Assert.AreEqual(2, code);
+        }
+
+        [Test]
+        public async Task InventoryCliRunner_ValidRootWithoutLicense_FailsClosed()
+        {
+            var temp = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+            Directory.CreateDirectory(temp);
+            try
+            {
+                var code = await SharpShift.Inventory.Cli.InventoryCliRunner.RunAsync(
+                    NullLogger.Instance,
+                    temp,
+                    string.Empty,
+                    string.Empty,
+                    "inventory.json",
+                    new SolutionDiscoverer());
+
+                Assert.AreEqual(4, code);
+                Assert.IsFalse(File.Exists(Path.Combine(temp, "inventory.json")));
+            }
+            finally
+            {
+                Directory.Delete(temp, true);
+            }
+        }
+
         [Test]
         public async Task InventoryCliRunner_ScanSampleRepo_ProducesExpectedJson()
         {
@@ -16,10 +60,6 @@ namespace SharpShift.Inventory.Tests
 
             try
             {
-                // Create a fake solution file
-                var slnPath = Path.Combine(temp, "Sample.sln");
-                File.WriteAllText(slnPath, "\n");
-
                 // Legacy-style csproj
                 var legacyProj = Path.Combine(temp, "LegacyProject.csproj");
                 File.WriteAllText(legacyProj, @"<Project>
@@ -32,21 +72,50 @@ namespace SharpShift.Inventory.Tests
                 var sdkProj = Path.Combine(temp, "SdkProject.csproj");
                 File.WriteAllText(sdkProj, "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net48</TargetFramework>\n  </PropertyGroup>\n</Project>");
 
-                var output = Path.Combine(temp, "inventory.json");
+                // Create a simple solution file that points to both projects
+                var slnxPath = Path.Combine(temp, "Sample.slnx");
+                File.WriteAllText(slnxPath, "<Solution>\n  <Project Path=\"LegacyProject.csproj\" />\n  <Project Path=\"SdkProject.csproj\" />\n</Solution>");
 
-                var code = await SharpShift.Inventory.Cli.InventoryCliRunner.RunAsync(temp, output);
+                var output = "inventory.json";
+
+                var code = await SharpShift.Inventory.Cli.InventoryCliRunner.RunAsync(
+                    NullLogger.Instance,
+                    temp,
+                    string.Empty,
+                    string.Empty,
+                    output,
+                    new SolutionDiscoverer(),
+                    licenseAuthorizationClient: new TestLicenseAuthorizationClient());
                 Assert.AreEqual(0, code, "Runner did not return success code");
 
-                Assert.IsTrue(File.Exists(output), "Output file not created");
+                var outputPath = Path.Combine(temp, output);
+                Assert.IsTrue(File.Exists(outputPath), "Output file not created");
 
-                var json = File.ReadAllText(output);
-                var inv = JsonSerializer.Deserialize<SolutionInventory>(json);
+                var json = File.ReadAllText(outputPath);
+                var signedDocument = JsonSerializer.Deserialize<SignedInventoryDocument>(json);
+                Assert.IsNotNull(signedDocument);
+                Assert.AreEqual("test-customer", signedDocument!.CustomerId);
+                Assert.AreEqual("test-license", signedDocument.LicenseId);
+                var inventoryBytes = JsonSerializer.SerializeToUtf8Bytes(signedDocument.Inventory, SharpShift.Inventory.Cli.InventoryCliRunner.options);
+                Assert.AreEqual(Convert.ToHexString(SHA256.HashData(inventoryBytes)).ToLowerInvariant(), signedDocument.Receipt.OutputSha256);
+
+                var inventories = InventoryOutputReader.Deserialize(json);
+                Assert.IsNotNull(inventories);
+                var inv = inventories?.FirstOrDefault(i => i.SolutionName == "Sample");
                 Assert.IsNotNull(inv);
                 Assert.AreEqual(2, inv?.Projects.Count);
 
                 // frameworks normalized
                 Assert.IsTrue(inv?.Projects.Exists(p => p.Framework == ".NET Framework 4.6.2"));
                 Assert.IsTrue(inv?.Projects.Exists(p => p.Framework == ".NET Framework 4.8"));
+
+                var reportData = await ReportDataUtils.LoadDataFromJsonAsync(new ReportOptions
+                {
+                    InputDirectory = temp,
+                    InventoryFileName = output,
+                    AnalysisFileName = "missing-analysis.json"
+                });
+                Assert.AreEqual(inventories!.Count, reportData.Solutions.Count);
             }
             finally
             {

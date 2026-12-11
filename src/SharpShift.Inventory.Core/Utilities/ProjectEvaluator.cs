@@ -1,132 +1,158 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.IO;
+using System.Xml.Linq;
+using System.Xml.XPath;
+using System.Xml;
+using Microsoft.Extensions.Logging;
+using SharpShift.Inventory.Core.Models;
 
 namespace SharpShift.Inventory.Core.Utilities
 {
     /// <summary>
-    /// Provides helper methods to evaluate project files using MSBuild when available via reflection.
-    /// Falls back to null when MSBuild is not available.
+    /// Provides helper methods to evaluate project files by parsing .csproj XML directly.
     /// </summary>
     public static class ProjectEvaluator
     {
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IReadOnlyDictionary<string, string>?> _cache = new();
-        private static bool _msbuildRegistered = false;
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ProjectInventory?> _cache = new();
 
         /// <summary>
-        /// Clear the evaluator cache and reset MSBuild registration state.
+        /// Clear the evaluator cache.
         /// </summary>
         public static void ClearCache()
         {
             _cache.Clear();
-            _msbuildRegistered = false;
         }
 
         /// <summary>
-        /// Attempts to evaluate common project properties using MSBuild APIs via reflection.
-        /// Returns a dictionary of property name->value when successful; otherwise null.
-        /// Caches results per project path to reduce overhead.
+        /// Attempts to evaluate common project properties from a .csproj file using literal XML values.
         /// </summary>
-        public static IReadOnlyDictionary<string, string>? EvaluateProjectProperties(string projectPath)
+        public static ProjectInventory? EvaluateProjectProperties(string? projectPath)
+            => EvaluateProjectProperties(projectPath, null);
+
+        /// <summary>
+        /// Attempts to evaluate common project properties from a .csproj file using literal XML values.
+        /// </summary>
+        public static ProjectInventory? EvaluateProjectProperties(string? projectPath, ILogger? logger)
         {
+            ProjectInventory? projectInventory = null;
             if (string.IsNullOrWhiteSpace(projectPath) || !File.Exists(projectPath))
-                return null;
+            {
+                logger?.LogWarning("Project file path is empty or does not exist: {ProjectPath}", projectPath);
+                return projectInventory;
+            }
 
             if (_cache.TryGetValue(projectPath, out var cached))
                 return cached;
 
             try
             {
-                var locatorType = Type.GetType("Microsoft.Build.Locator.MSBuildLocator, Microsoft.Build.Locator");
-                if (locatorType != null && !_msbuildRegistered)
+                var projectFilesPath = Path.GetDirectoryName(projectPath) ?? string.Empty;
+
+                projectInventory = new Models.ProjectInventory
                 {
-                    try
+                    ProjectPath = projectPath,
+                    ProjectName = Path.GetFileNameWithoutExtension(projectPath),
+                    Metadata = new Dictionary<string, object>
                     {
-                        var register = locatorType.GetMethod("RegisterDefaults", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
-                        register?.Invoke(null, null);
-                        _msbuildRegistered = true;
+                        ["ProjectFilesPath"] = projectFilesPath,
+                        ["HasPackagesConfig"] = File.Exists(Path.Combine(projectFilesPath, "packages.config")),
+                        ["HasWebConfig"] = File.Exists(Path.Combine(projectFilesPath, "web.config")),
+                        ["HasAppConfig"] = File.Exists(Path.Combine(projectFilesPath, "app.config"))
                     }
-                    catch { }
-                }
+                };
 
-                var projectType = Type.GetType("Microsoft.Build.Evaluation.Project, Microsoft.Build");
-                if (projectType == null)
-                    return null;
-
-                var projObj = Activator.CreateInstance(projectType, new object[] { projectPath });
-                var getProp = projectType.GetMethod("GetPropertyValue", new[] { typeof(string) });
                 var props = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var doc = XDocument.Load(projectPath);
+                var projectElement = doc.XPathSelectElement("./Project");
+                var isSdkStyle = projectElement?.Attribute("Sdk") is not null;
+                projectInventory.IsSdkStyle = isSdkStyle;
+                var itemGroups = doc.Descendants()
+                    .Where(x => string.Equals(x.Name.LocalName, "ItemGroup", StringComparison.OrdinalIgnoreCase));
 
-                string[] keys = { "TargetFramework", "TargetFrameworks", "TargetFrameworkVersion" };
+
+                var keys = new[] { 
+                    "TargetFramework", 
+                    "TargetFrameworks", 
+                    "TargetFrameworkVersion",
+                    "ProjectReference", 
+                    "PackageReference",
+                    "FrameworkReference",
+                    "OutputType" };
+
                 foreach (var k in keys)
                 {
-                    if (getProp?.Invoke(projObj, new object[] { k }) is string v && !string.IsNullOrWhiteSpace(v))
-                        props[k] = v;
-                }
-
-                // Also extract items for PackageReference and Reference
-                try
-                {
-                    var projectInstanceType = projectType;
-                    var itemsProp = projectInstanceType.GetProperty("Items");
-                    if (itemsProp?.GetValue(projObj) is System.Collections.IEnumerable items)
+                    if (k.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase) ||
+                        k.Equals("PackageReference", StringComparison.OrdinalIgnoreCase) ||
+                        k.Equals("FrameworkReference", StringComparison.OrdinalIgnoreCase))
                     {
-                        int idx = 0;
+                        var items = doc.XPathSelectElements($"./Project/ItemGroup/{k}").ToList<XElement>();
                         foreach (var item in items)
                         {
-                            var itemType = item.GetType();
-                            var itemTypeProp = itemType.GetProperty("ItemType");
-                            var evaluatedIncludeProp = itemType.GetProperty("EvaluatedInclude");
-
-                            if (itemTypeProp?.GetValue(item) is string itemTypeName &&
-                                evaluatedIncludeProp?.GetValue(item) is string include &&
-                                !string.IsNullOrWhiteSpace(itemTypeName) &&
-                                !string.IsNullOrWhiteSpace(include))
+                            var includeAttr = item.Attribute("Include");
+                            if (includeAttr is not null && !string.IsNullOrWhiteSpace(includeAttr.Value))
                             {
-                                // store as Item.{index}.Type and Item.{index}.Include
-                                props[$"Item.{idx}.Type"] = itemTypeName;
-                                props[$"Item.{idx}.Include"] = include;
-                                // attempt to extract metadata values for common metadata names (Version, HintPath)
-                                try
+                                var dependencyInventory = new Models.DependencyInventory
                                 {
-                                    var metadataProp = itemType.GetProperty("Metadata");
-                                    if (metadataProp?.GetValue(item) is System.Collections.IEnumerable metadata)
-                                    {
-                                        foreach (var md in metadata)
-                                        {
-                                            var mdType = md.GetType();
-                                            if (mdType.GetProperty("Name")?.GetValue(md) is string name &&
-                                                mdType.GetProperty("EvaluatedValue")?.GetValue(md) is string value &&
-                                                !string.IsNullOrWhiteSpace(name) &&
-                                                !string.IsNullOrWhiteSpace(value))
-                                            {
-                                                props[$"Item.{idx}.Metadata.{name}"] = value;
-                                            }
-                                        }
-                                    }
-                                }
-                                catch { }
-                                idx++;
+                                    Name = includeAttr.Value,
+                                    Version = item.Attribute("Version")?.Value ?? string.Empty,
+                                    Source =
+                                        k.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase) ? includeAttr.Value :
+                                        k.Equals("PackageReference", StringComparison.OrdinalIgnoreCase) ? "NuGet" :
+                                        k.Equals("FrameworkReference", StringComparison.OrdinalIgnoreCase) ? "Framework" : "Unknown"
+,
+                                    DependencyType = 
+                                        k.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase) ? "Project" :
+                                        k.Equals("PackageReference", StringComparison.OrdinalIgnoreCase) ? "Package" :
+                                        k.Equals("FrameworkReference", StringComparison.OrdinalIgnoreCase) ? "Framework" : "Unknown"
+                                };
+                                projectInventory.Dependencies.Add(dependencyInventory);
                             }
+                        }
+                        continue;
+                    }
+
+                    if(k.Equals("OutputType"))
+                    {
+                        var propertyGroupElement = doc.XPathSelectElement("./Project/PropertyGroup");
+                        var outputTypeElement = doc.XPathSelectElement("./Project/PropertyGroup/OutputType");
+                        var outputType = doc.XPathSelectElement("./Project/PropertyGroup/OutputType");
+
+                        props[k] = outputType?.Value ?? "Class Library";
+                        projectInventory.ProjectType = outputType?.Value ?? "Class Library";
+                    }
+
+                    var value = doc
+                        .Descendants()
+                        .FirstOrDefault(x => string.Equals(x.Name.LocalName, k, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(x.Value))
+                        ?.Value;
+
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        props[k] = value.Trim();
+                        if(k.Equals("TargetFramework", StringComparison.OrdinalIgnoreCase) || k.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var frameworkValue = value.Trim();
+                            if (k.Equals("TargetFrameworks", StringComparison.OrdinalIgnoreCase))
+                                frameworkValue = frameworkValue.Split(';', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? frameworkValue;
+
+                            projectInventory.Framework = FrameworkNormalizer.Normalize(frameworkValue);
+                        }
+
+                        if (k.Equals("TargetFrameworkVersion", StringComparison.OrdinalIgnoreCase))
+                        {
+                            projectInventory.Framework = FrameworkNormalizer.Normalize(value.Trim());
                         }
                     }
                 }
-                catch { }
 
-                try
-                {
-                    var pcProp = projectType.GetProperty("ProjectCollection");
-                    var pc = pcProp?.GetValue(projObj);
-                    var unload = pc?.GetType().GetMethod("UnloadAllProjects");
-                    unload?.Invoke(pc, null);
-                }
-                catch { }
-
-                _cache[projectPath] = props;
-                return props;
+                _cache[projectPath] = projectInventory;
+                return projectInventory;
             }
-            catch
+            catch (Exception ex)
             {
+                logger?.LogError(ex, "Failed to evaluate project properties for {ProjectPath}", projectPath);
                 _cache[projectPath] = null;
                 return null;
             }

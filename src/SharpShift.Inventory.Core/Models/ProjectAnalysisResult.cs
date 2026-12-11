@@ -25,11 +25,11 @@ namespace SharpShift.Inventory.Core.Models
         /// <summary>
         /// Discovered dependencies for the project.
         /// </summary>
-        public List<DependencyInventory> Dependencies { get; set; } = new();
+        public Dictionary<string, DependencySummary> Dependencies { get; set; } = new Dictionary<string, DependencySummary>();
 
         /// <summary>
         /// Risk findings associated with this project.
         /// </summary>
-        public List<RiskFinding> RiskFindings { get; set; } = new();
+        public List<RiskFinding> RiskFindings { get; set; } = [];
     }
 }
