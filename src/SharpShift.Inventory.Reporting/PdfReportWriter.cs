@@ -24,73 +24,44 @@ internal sealed class PdfReportWriter : IReportWriter
 
     public ReportFormat Format => ReportFormat.Pdf;
 
-    public async Task<IReadOnlyList<string>> WriteCombinedAsync(ReportData data, ReportOptions options, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<string>> WriteCombinedAsync(ReportData data, ReportOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(data);
         ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var outputPath = Path.Combine(options.OutputDirectory, $"{options.BaseFileName}.pdf");
 
         QuestPDF.Settings.License = LicenseType.Evaluation;
 
-        _ = await BuildCombinedPdf(data, options, cancellationToken);
+        BuildCombinedPdf(data, options, cancellationToken);
 
-        return [outputPath];
+        return Task.FromResult<IReadOnlyList<string>>([outputPath]);
     }
 
-    public async Task<IReadOnlyList<string>> WritePerSolutionAsync(ReportData data, ReportOptions options, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<string>> WritePerSolutionAsync(ReportData data, ReportOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(data);
         ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var files = new List<string>();
         foreach (var solution in data.Solutions)
         {
             var safeName = ReportDataUtils.MakeSafeFileName(solution.SolutionName);
             var outputPath = Path.Combine(options.OutputDirectory, $"{options.BaseFileName}.{safeName}.pdf");
-            QuestPDF.Settings.License = LicenseType.Evaluation;
-
-            Document.Create(container =>
-            {
-                container.Page(page =>
-                {
-                    page.Size(PageSizes.A4);
-                    page.Margin(2, Unit.Centimetre);
-                    page.PageColor(Colors.White);
-                    page.DefaultTextStyle(x => x.FontSize(20));
-
-                    page.Header()
-                        .Text("Hello PDF!")
-                        .SemiBold().FontSize(36).FontColor(Colors.Blue.Medium);
-
-                    page.Content()
-                        .PaddingVertical(1, Unit.Centimetre)
-                        .Column(x =>
-                        {
-                            x.Spacing(20);
-
-                            x.Item().Text(Placeholders.LoremIpsum());
-                            x.Item().Image(Placeholders.Image(200, 100));
-                        });
-
-                    page.Footer()
-                        .AlignCenter()
-                        .Text(x =>
-                        {
-                            x.Span("Page ");
-                            x.CurrentPageNumber();
-                        });
-                });
-            })
-            .GeneratePdf(outputPath);
+            var solutionData = new ReportData { Solutions = [solution], Analysis = data.Analysis };
+            BuildCombinedPdf(solutionData, options, cancellationToken, outputPath, true);
+            files.Add(outputPath);
         }
 
-        return files;
+        return Task.FromResult<IReadOnlyList<string>>(files);
     }
 
-    private static async Task<Document> BuildCombinedPdf(ReportData data, ReportOptions options, CancellationToken cancellationToken = default)
+    private static void BuildCombinedPdf(ReportData data, ReportOptions options, CancellationToken cancellationToken = default, string? destination = null, bool perSolution = false)
     {
-        var outputPath = Path.Combine(options.OutputDirectory, $"{options.BaseFileName}.pdf");
+        cancellationToken.ThrowIfCancellationRequested();
+        var outputPath = destination ?? Path.Combine(options.OutputDirectory, $"{options.BaseFileName}.pdf");
         var projects = data.Solutions.SelectMany(s => s.Projects).ToList();
         var dashboard = ReportDataUtils.BuildExecutiveRiskAssessmentData(projects, data.Analysis);
         var topFindings = ReportDataUtils.BuildTopFindings(projects, data.Analysis);
@@ -98,28 +69,26 @@ internal sealed class PdfReportWriter : IReportWriter
 
         QuestPDF.Settings.License = LicenseType.Evaluation;
 
-        var document = Document.Create(async container =>
+        var document = Document.Create(container =>
         {
-            await CreateTitlePage(container, data, projects, dashboard);
-            await CreateExecutiveDashboard(container, data, projects, dashboard, scorecard);
-            BuildRecommendedPriorities(container, data.Analysis ?? new(), data.Solutions, projects);
+            CreateTitlePage(container, data, projects, perSolution);
+            CreateExecutiveDashboard(container, data, projects, dashboard, scorecard, perSolution);
+            BuildRecommendedPriorities(container, data.Analysis, data.Solutions, projects);
             AddGraphsPage(container, data, projects);
-            await AddTopFindingsSection(container, data, topFindings, projects);
+            AddTopFindingsSection(container, data, topFindings, projects);
             AddOutOfSupportFrameworkProjects(container, dashboard);
             AddSolutions(container, data, scorecard);
             AddDependencySummary(container, data);
             AddRiskFindingsDetails(container, data);
         });
         document.GeneratePdf(outputPath);
-
-        return document;
     }
 
-    private static async Task<IDocumentContainer> CreateTitlePage(
+    private static void CreateTitlePage(
         IDocumentContainer container,
         ReportData data,
         List<ProjectInventory> projects,
-        ReportDataUtils.ExecutiveRiskAssessmentData dashboard)
+        bool perSolution)
     {
         container.Page(page =>
         {
@@ -137,7 +106,9 @@ internal sealed class PdfReportWriter : IReportWriter
                 {
                     x.Item().AlignCenter().Text($"Software Estate Modernization Assessment").FontSize(24);
                     x.Item().AlignCenter().Text($"Created For: My Client").FontSize(24);
-                    x.Item().PaddingTop(32).AlignLeft().Text($"{projects.Count} Projects Analyzed | {data.Analysis?.RiskFindings.Count} Risk Findings | {data.Analysis?.Dependencies.Count} Unique Dependencies").FontSize(18);
+                    if (perSolution)
+                        x.Item().AlignCenter().Text($"Solution: {data.Solutions[0].SolutionName}").FontSize(18);
+                    x.Item().PaddingTop(32).AlignLeft().Text($"{projects.Count} Projects Analyzed | {(data.Analysis is null ? "Unavailable" : data.Analysis.RiskFindings.Count)} Risk Findings | {(data.Analysis is null ? "Unavailable" : data.Analysis.Dependencies.Count)} Unique Dependencies").FontSize(18);
                     x.Item().PaddingTop(20).AlignLeft().Text($"Assessment Date: {DateTimeOffset.UtcNow:yyyy-MM-dd}").FontSize(16);
                     x.Item().PaddingTop(8).AlignLeft().Text($"AuthoredBy: Kerry Loynd").FontSize(16);
                 });
@@ -150,15 +121,15 @@ internal sealed class PdfReportWriter : IReportWriter
                 });
         });
 
-        return container;
     }
 
-    private static async Task<IDocumentContainer> CreateExecutiveDashboard(
+    private static void CreateExecutiveDashboard(
         IDocumentContainer container,
         ReportData data,
         List<ProjectInventory> projects,
         ReportDataUtils.ExecutiveRiskAssessmentData dashboard,
-        ReportDataUtils.ModernizationScorecardData scorecard
+        ReportDataUtils.ModernizationScorecardData scorecard,
+        bool perSolution
         )
     {
         container.Page(page =>
@@ -235,7 +206,7 @@ internal sealed class PdfReportWriter : IReportWriter
                             .Border(1)
                             .BorderColor(Color.FromHex(BlackColorHex))
                             .PaddingLeft(4)
-                            .Text((data.Analysis?.RiskFindings.Count ?? 0).ToString());
+                            .Text(data.Analysis is null ? "Unavailable" : data.Analysis.RiskFindings.Count.ToString());
 
 
                         table.Cell()
@@ -248,7 +219,7 @@ internal sealed class PdfReportWriter : IReportWriter
                             .Border(1)
                             .BorderColor(Color.FromHex(BlackColorHex))
                             .PaddingLeft(4)
-                            .Text((critical + high + medium + low).ToString());
+                            .Text(data.Analysis is null ? "Unavailable" : (critical + high + medium + low).ToString());
                         table.Cell()
                             .Border(1)
                             .BorderColor(Color.FromHex(BlackColorHex))
@@ -258,7 +229,7 @@ internal sealed class PdfReportWriter : IReportWriter
                             .Border(1)
                             .BorderColor(Color.FromHex(BlackColorHex))
                             .PaddingLeft(4)
-                            .Text(critical.ToString());
+                            .Text(data.Analysis is null ? "Unavailable" : critical.ToString());
                         table.Cell()
                             .Border(1)
                             .BorderColor(Color.FromHex(BlackColorHex))
@@ -268,7 +239,7 @@ internal sealed class PdfReportWriter : IReportWriter
                             .Border(1)
                             .BorderColor(Color.FromHex(BlackColorHex))
                             .PaddingLeft(4)
-                            .Text(high.ToString());
+                            .Text(data.Analysis is null ? "Unavailable" : high.ToString());
                         table.Cell()
                             .Border(1)
                             .BorderColor(Color.FromHex(BlackColorHex))
@@ -278,7 +249,7 @@ internal sealed class PdfReportWriter : IReportWriter
                             .Border(1)
                             .BorderColor(Color.FromHex(BlackColorHex))
                             .PaddingLeft(4)
-                            .Text(medium.ToString());
+                            .Text(data.Analysis is null ? "Unavailable" : medium.ToString());
                         table.Cell()
                             .Border(1)
                             .BorderColor(Color.FromHex(BlackColorHex))
@@ -288,7 +259,7 @@ internal sealed class PdfReportWriter : IReportWriter
                             .Border(1)
                             .BorderColor(Color.FromHex(BlackColorHex))
                             .PaddingLeft(4)
-                            .Text(low.ToString());
+                            .Text(data.Analysis is null ? "Unavailable" : low.ToString());
 
                         table.Cell()
                             .Border(1)
@@ -312,17 +283,24 @@ internal sealed class PdfReportWriter : IReportWriter
                             .Text(data.Solutions.Count(s => string.IsNullOrWhiteSpace(s.RepositoryUrl)).ToString());
                     });
 
-                    column.Item().PaddingTop(16).Text("Note: Analysis findings are currently aggregated at the estate level and may include findings outside any single solution.");
+                    column.Item().PaddingTop(16).Text(perSolution
+                        ? "Note: Analysis findings and dependency metrics are aggregated at estate level and may include findings outside this solution; project and solution metrics are scoped to this solution."
+                        : "Note: Analysis findings are currently aggregated at the estate level and may include findings outside any single solution.");
 
-                    column.Item()
-                        .PaddingTop(16)
-                        .Text($"Overall Risk: {dashboard.OverallRisk}")
-                        .SemiBold()
-                        .FontSize(16)
-                        .BackgroundColor(Color.FromHex(GetOverallRiskLabelColor(dashboard.WeightedRiskScore)));
-                    column.Item()
-                        .PaddingTop(12)
-                        .Text($"Weighted Risk Score: {dashboard.WeightedRiskScore} (Weighted total is {ReportDataUtils.ComputeWeightedTotal(dashboard.Vulnerabilities)} across {ReportDataUtils.ComputeTotalFindings(dashboard.Vulnerabilities)} findings)");
+                    if (data.Analysis is null)
+                        column.Item().PaddingTop(16).Text("Overall Risk: Unavailable (analysis data is unavailable).").SemiBold().FontSize(16);
+                    else
+                    {
+                        column.Item()
+                            .PaddingTop(16)
+                            .Text($"Overall Risk: {dashboard.OverallRisk}")
+                            .SemiBold()
+                            .FontSize(16)
+                            .BackgroundColor(Color.FromHex(GetOverallRiskLabelColor(dashboard.WeightedRiskScore)));
+                        column.Item()
+                            .PaddingTop(12)
+                            .Text($"Weighted Risk Score: {dashboard.WeightedRiskScore} (Weighted total is {ReportDataUtils.ComputeWeightedTotal(dashboard.Vulnerabilities)} across {ReportDataUtils.ComputeTotalFindings(dashboard.Vulnerabilities)} findings)");
+                    }
 
 
 
@@ -337,7 +315,7 @@ internal sealed class PdfReportWriter : IReportWriter
                     //column.Item().PaddingLeft(8).Text($"- Legacy Project Files: {dashboard.LegacyProjectFiles} projects");
                     //column.Item().PaddingLeft(8).Text($"- Solutions Not In Version Control: {data.Solutions.Count(s => string.IsNullOrWhiteSpace(s.RepositoryUrl))}");
                     //column.Item().PaddingTop(16).Text("Recommended Priorities").SemiBold().FontSize(16);
-                    AddModernizationScorecardSection(column, scorecard);
+                    AddModernizationScorecardSection(column, scorecard, data.Analysis is not null);
                 });
 
             page.Footer()
@@ -349,10 +327,9 @@ internal sealed class PdfReportWriter : IReportWriter
                 });
         });
 
-        return container;
     }
 
-    private static void AddModernizationScorecardSection(ColumnDescriptor column, ReportDataUtils.ModernizationScorecardData scorecard)
+    private static void AddModernizationScorecardSection(ColumnDescriptor column, ReportDataUtils.ModernizationScorecardData scorecard, bool hasAnalysis)
     {
         var scoreItems = new[]
         {
@@ -372,6 +349,11 @@ internal sealed class PdfReportWriter : IReportWriter
         {
             foreach (var (label, score) in scoreItems)
             {
+                if (!hasAnalysis && label is "Package Health" or "Security Posture" or "Dependency Hygiene")
+                {
+                    cards.Item().PaddingBottom(8).Text($"{label}: Unavailable");
+                    continue;
+                }
                 var value = Math.Clamp(score, 0, 100);
                 var fillColor = value >= 80 ? "#4CAF50"
                     : value >= 50 ? "#FFC107"
@@ -425,10 +407,8 @@ internal sealed class PdfReportWriter : IReportWriter
 
     }
 
-    private static void BuildRecommendedPriorities(IDocumentContainer container, ProjectAnalysisResult analysis, IEnumerable<SolutionInventory> solutions, List<ProjectInventory> projects)
+    private static void BuildRecommendedPriorities(IDocumentContainer container, ProjectAnalysisResult? analysis, IEnumerable<SolutionInventory> solutions, List<ProjectInventory> projects)
     {
-        int recommendationCount = 1;
-
         container.Page(page =>
         {
             page.Size(PageSizes.Letter);
@@ -445,50 +425,13 @@ internal sealed class PdfReportWriter : IReportWriter
                 .Column(column =>
                 {
 
-                    column.Item().PaddingTop(16).Text("Immediate (0-30 Days)").SemiBold().FontSize(16);
-                    if (analysis?.RiskFindings.Count > 0)
+                    foreach (var group in ReportContent.BuildActionPlan(analysis, solutions, projects))
                     {
-                        var vulnerablePackages = analysis.RiskFindings
-                            .Where(r => string.Equals(r.Category, "Dependency.Vulnerability", StringComparison.OrdinalIgnoreCase)
-                                        && (r.Severity.Equals(RiskSeverity.Critical) || r.Severity.Equals(RiskSeverity.High)))
-                            .Count();
-
-                        if (vulnerablePackages > 0)
-                        {
-                            column.Item().PaddingLeft(4).Text($"Remediate {vulnerablePackages} packages with critical or high-severity vulnerabilities");
-                            recommendationCount++;
-                        }
-
-                    }
-
-                    column.Item().PaddingTop(16).Text("Near Term (30-90 Days)").SemiBold().FontSize(16);
-                    var outOfSupportProjects = projects
-                        .Where(p => ReportDataUtils.ClassifyFrameworkSupportStatus(p.Framework) == FrameworkSupportStatus.OutOfSupport)
-                        .Count();
-                    if (outOfSupportProjects > 0)
-                    {
-                        column.Item().PaddingLeft(4).Text($"Upgrade {outOfSupportProjects} out-of-support framework projects");
-                        recommendationCount++;
-                    }
-
-                    var deprecatedPackages = analysis.RiskFindings
-                        .Where(r => string.Equals(r.Category, "Dependency.Deprecated", StringComparison.OrdinalIgnoreCase))
-                        .Count();
-
-                    if (deprecatedPackages > 0)
-                    {
-                        column.Item().PaddingLeft(4).Text($"Upgrade or remove {deprecatedPackages} deprecated packages");
-                        recommendationCount++;
-                    }
-
-                    column.Item().PaddingTop(16).Text("Strategic (90+ Days)").SemiBold().FontSize(16);
-                    var solutionsWithoutVersionControl = solutions
-                        .Where(p => string.IsNullOrWhiteSpace(p.RepositoryUrl))
-                        .Count();
-                    if (solutionsWithoutVersionControl > 0)
-                    {
-                        column.Item().PaddingLeft(4).Text($"Add {solutionsWithoutVersionControl} solutions to version control");
-                        recommendationCount++;
+                        column.Item().PaddingTop(16).Text(group.Title).SemiBold().FontSize(16);
+                        foreach (var item in group.Items)
+                            column.Item().PaddingLeft(4).Text(item);
+                        if (analysis is null && group.Title != "Strategic (90+ Days)")
+                            column.Item().PaddingLeft(4).Text("Analysis-dependent actions are unavailable.");
                     }
 
                     //if (analysis?.RiskFindings.Count > 0)
@@ -547,7 +490,7 @@ internal sealed class PdfReportWriter : IReportWriter
         });
     }
 
-    public static async Task AddTopFindingsSection(IDocumentContainer container, ReportData data, List<ReportDataUtils.TopFinding> findings, List<ProjectInventory> projects)
+    private static void AddTopFindingsSection(IDocumentContainer container, ReportData data, List<ReportDataUtils.TopFinding> findings, List<ProjectInventory> projects)
     {
         container.Page(page =>
         {
@@ -564,7 +507,7 @@ internal sealed class PdfReportWriter : IReportWriter
                 {
                     if (findings.Count == 0)
                     {
-                        x.Item().PaddingLeft(4).Text("No dependency findings available.");
+                        x.Item().PaddingLeft(4).Text(data.Analysis is null ? "Analysis data is unavailable." : "No dependency findings available.");
                         return;
                     }
 
@@ -908,9 +851,9 @@ internal sealed class PdfReportWriter : IReportWriter
                                 .BackgroundColor(Color.FromHex(LightGrayColorHex));
                         });
 
-                        if(data.Analysis?.Dependencies.Count == 0)
+                        if(data.Analysis is null || data.Analysis.Dependencies.Count == 0)
                         {
-                            table.Cell().ColumnSpan(5).Text("No dependency analysis data available.").FontSize(10);
+                            table.Cell().ColumnSpan(5).Text(data.Analysis is null ? "Analysis data is unavailable." : "No dependency analysis data available.").FontSize(10);
                             return;
                         }
 
@@ -1027,9 +970,9 @@ internal sealed class PdfReportWriter : IReportWriter
 
                         });
 
-                        if (data.Analysis?.RiskFindings.Count == 0)
+                        if (data.Analysis is null || data.Analysis.RiskFindings.Count == 0)
                         {
-                            table.Cell().ColumnSpan(4).Text("No risk findings data available.").FontSize(10);
+                            table.Cell().ColumnSpan(4).Text(data.Analysis is null ? "Analysis data is unavailable." : "No risk findings data available.").FontSize(10);
                             return;
                         }
 
@@ -1343,40 +1286,4 @@ internal sealed class PdfReportWriter : IReportWriter
         weightedScore >= ReportConstants.HighRiskThreshold ? RedColorHex :
         weightedScore >= ReportConstants.MediumRiskThreshold ? YellowColorHex : GreenColorHex;
 
-    private static async Task<Document> BuildPerSolutionPdf(ReportData data, ReportOptions options, string solutionName, CancellationToken cancellationToken = default)
-    {
-        var safeName = ReportDataUtils.MakeSafeFileName(solutionName);
-        var outputPath = Path.Combine(options.OutputDirectory, $"{options.BaseFileName}.{safeName}.pdf");
-        QuestPDF.Settings.License = LicenseType.Evaluation;
-        var document = Document.Create(container =>
-        {
-            container.Page(page =>
-            {
-                page.Size(PageSizes.Letter);
-                page.Margin(2, Unit.Inch);
-                page.PageColor(Colors.White);
-                page.DefaultTextStyle(x => x.FontSize(12));
-                page.Header()
-                    .Text($"SharpShift Modernization Report - {solutionName}")
-                    .SemiBold().FontSize(36).FontColor(Colors.Blue.Medium);
-                page.Content()
-                    .PaddingVertical((float)0.5, Unit.Inch)
-                    .Column(x =>
-                    {
-                        x.Spacing((float)0.25);
-                        x.Item().Text($"Generated: {DateTimeOffset.UtcNow:yyyy-MM-dd HH:mm:ss} UTC");
-                        x.Spacing((float)0.25);
-                    });
-                page.Footer()
-                    .AlignCenter()
-                    .Text(x =>
-                    {
-                        x.Span("Page ");
-                        x.CurrentPageNumber();
-                    });
-            });
-        });
-        document.GeneratePdf(outputPath);
-        return document;
-    }
 }

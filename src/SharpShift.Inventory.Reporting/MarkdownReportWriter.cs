@@ -1,6 +1,5 @@
 using SharpShift.Inventory.Core.Models;
 using SharpShift.Inventory.Core.Utilities;
-using System.Xml.Linq;
 
 namespace SharpShift.Inventory.Reporting;
 
@@ -12,652 +11,227 @@ internal sealed class MarkdownReportWriter : IReportWriter
     {
         ArgumentNullException.ThrowIfNull(data);
         ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        var outputPath = Path.Combine(options.OutputDirectory, $"{options.BaseFileName}.md");
-        var content = BuildCombinedMarkdown(data);
-        await File.WriteAllTextAsync(outputPath, content, cancellationToken);
-
-        return [outputPath];
+        var path = Path.Combine(options.OutputDirectory, $"{options.BaseFileName}.md");
+        await File.WriteAllTextAsync(path, BuildMarkdown(data, false), cancellationToken);
+        return [path];
     }
 
     public async Task<IReadOnlyList<string>> WritePerSolutionAsync(ReportData data, ReportOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(data);
         ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var files = new List<string>();
         foreach (var solution in data.Solutions)
         {
-            var safeName = ReportDataUtils.MakeSafeFileName(solution.SolutionName);
-            var outputPath = Path.Combine(options.OutputDirectory, $"{options.BaseFileName}.{safeName}.md");
-            var content = BuildPerSolutionMarkdown(solution, data.Analysis);
-            await File.WriteAllTextAsync(outputPath, content, cancellationToken);
-            files.Add(outputPath);
+            var path = Path.Combine(options.OutputDirectory, $"{options.BaseFileName}.{ReportDataUtils.MakeSafeFileName(solution.SolutionName)}.md");
+            var solutionData = new ReportData { Solutions = [solution], Analysis = data.Analysis };
+            await File.WriteAllTextAsync(path, BuildMarkdown(solutionData, true), cancellationToken);
+            files.Add(path);
         }
-
         return files;
     }
 
-    private static ReportDataUtils.ExecutiveRiskAssessmentData BuildExecutiveRiskAssessmentData(
-        IReadOnlyList<SharpShift.Inventory.Core.Models.ProjectInventory> projects,
-        SharpShift.Inventory.Core.Models.ProjectAnalysisResult? analysis)
+    private static string BuildMarkdown(ReportData data, bool perSolution)
     {
-        var severityCounts = ReportDataUtils.InitializeSeverityCounts();
-        var deprecatedCount = 0;
-
-        if (analysis?.RiskFindings.Count > 0)
-        {
-            foreach (var finding in analysis.RiskFindings)
-            {
-                if (string.Equals(finding.Category, "Dependency.Vulnerability", StringComparison.OrdinalIgnoreCase)
-                    && severityCounts.TryGetValue(finding.Severity, out var count))
-                    severityCounts[finding.Severity]++;
-
-                if (string.Equals(finding.Category, "Dependency.Deprecated", StringComparison.OrdinalIgnoreCase))
-                    deprecatedCount++;
-            }
-        }
-
-        var vulnerabilityCounts = new VulnerabilitySeverityCounts(
-            severityCounts[RiskSeverity.Critical],
-            severityCounts[RiskSeverity.High],
-            severityCounts[RiskSeverity.Medium],
-            severityCounts[RiskSeverity.Low]);
-
-        var weightedScore = ReportDataUtils.ComputeWeightedRiskScore(vulnerabilityCounts);
-        var overallRisk = ReportDataUtils.GetOverallRiskLabel(weightedScore);
-        var outOfSupportFrameworkProjects = ReportDataUtils.GetOutOfSupportFrameworkProjects(projects);
-        var legacyProjectFiles = ReportDataUtils.CountLegacyProjectFiles(projects);
-
-        return new ReportDataUtils.ExecutiveRiskAssessmentData(
-            overallRisk,
-            vulnerabilityCounts,
-            deprecatedCount,
-            weightedScore,
-            outOfSupportFrameworkProjects,
-            legacyProjectFiles);
-    }
-
-    private static List<ReportDataUtils.TopFinding> BuildTopFindings(IReadOnlyList<ProjectInventory> projects, ProjectAnalysisResult? analysis)
-    {
-        if (analysis?.RiskFindings.Count is not > 0)
-            return [];
-
-        var dependencyFindings = analysis.RiskFindings
-            .Where(r => r.Category.StartsWith("Dependency.", StringComparison.OrdinalIgnoreCase))
-            .Select(r =>
-            {
-                var packageId = string.IsNullOrWhiteSpace(r.PackageId)
-                    ? TryParsePackageId(r.Description)
-                    : r.PackageId!;
-                var packageVersion = string.IsNullOrWhiteSpace(r.PackageVersion)
-                    ? TryParsePackageVersion(r.Description)
-                    : r.PackageVersion;
-                var advisoryId = string.IsNullOrWhiteSpace(r.AdvisoryId)
-                    ? TryParseAdvisoryId(r.Evidence)
-                    : r.AdvisoryId;
-
-                return new
-                {
-                    Finding = r,
-                    PackageId = packageId,
-                    PackageVersion = packageVersion,
-                    AdvisoryId = advisoryId
-                };
-            })
-            .Where(x => !string.IsNullOrWhiteSpace(x.PackageId))
-            .ToList();
-
-        if (dependencyFindings.Count == 0)
-            return [];
-
-        return [..dependencyFindings
-            .GroupBy(x => x.PackageId!, StringComparer.OrdinalIgnoreCase)
-            .Select(group =>
-            {
-                var versions = group
-                    .Select(x => x.PackageVersion)
-                    .Where(v => !string.IsNullOrWhiteSpace(v))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderBy(v => v, StringComparer.OrdinalIgnoreCase)
-                    .Cast<string>()
-                    .ToList();
-
-                var advisories = group
-                    .Where(x => !string.IsNullOrWhiteSpace(x.AdvisoryId))
-                    .Select(x => new ReportDataUtils.AdvisoryReference(x.AdvisoryId!, x.Finding.CvssScore))
-                    .Distinct()
-                    .OrderBy(a => a.AdvisoryId, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-
-                var categories = group
-                    .GroupBy(x => x.Finding.Category, StringComparer.OrdinalIgnoreCase)
-                    .Select(g => new ReportDataUtils.CategorySummary(g.Key, g.Count()))
-                    .OrderByDescending(x => x.Count)
-                    .ThenBy(x => x.Category, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-
-                var highestSeverity = group.Max(x => x.Finding.Severity);
-                var affectedProjects = CountAffectedProjects(projects, group.Key);
-                var recommendation = BuildTopFindingRecommendation(group.Key, highestSeverity, versions);
-                var rankScore = (group.Count() * 2) + (int)highestSeverity * 3 + (affectedProjects * 2);
-
-                return new ReportDataUtils.TopFinding(
-                    group.Key,
-                    affectedProjects,
-                    versions,
-                    advisories,
-                    categories,
-                    highestSeverity,
-                    recommendation,
-                    rankScore);
-            })
-            .OrderByDescending(x => x.RankScore)
-            .ThenByDescending(x => x.AffectedProjects)
-            .ThenBy(x => x.PackageId, StringComparer.OrdinalIgnoreCase)
-            .Take(10)];
-    }
-
-    private static ReportDataUtils.ModernizationScorecardData BuildModernizationScorecard(
-        IReadOnlyList<SolutionInventory> solutions,
-        IReadOnlyList<ProjectInventory> projects,
-        ProjectAnalysisResult? analysis)
-    {
-
-        var frameworkCurrency = ReportDataUtils.ClampScore(ReportDataUtils.ComputeFrameworkCurrencyScore(projects));
-        var packageHealth = ReportDataUtils.ClampScore(ReportDataUtils.ComputePackageHealthScore(analysis));
-        var securityPosture = ReportDataUtils.ClampScore(ReportDataUtils.ComputeSecurityPostureScore(analysis));
-        var dependencyHygiene = ReportDataUtils.ClampScore(ReportDataUtils.ComputeDependencyHygieneScore(projects, analysis));
-        var repositoryModernity = ReportDataUtils.ClampScore(ReportDataUtils.ComputeRepositoryModernityScore(solutions, projects));
-        var overallScore = ReportDataUtils.ClampScore(ReportDataUtils.ComputeOverallModernizationScore(frameworkCurrency, packageHealth, securityPosture, dependencyHygiene, repositoryModernity));
-
-        return new ReportDataUtils.ModernizationScorecardData(
-            frameworkCurrency,
-            packageHealth,
-            securityPosture,
-            dependencyHygiene,
-            repositoryModernity,
-            overallScore);
-    }
-
-    private static void AddTopFindingsSection(List<string> lines, List<ReportDataUtils.TopFinding> findings)
-    {
-        lines.Add("## Top Findings");
-        lines.Add(string.Empty);
-
-        if (findings.Count == 0)
-        {
-            lines.Add("No dependency findings available.");
-            lines.Add(string.Empty);
-            return;
-        }
-
-        for (var i = 0; i < findings.Count; i++)
-        {
-            var finding = findings[i];
-            lines.Add($"### {i + 1}. {finding.PackageId}");
-            lines.Add($"Affected Projects: {finding.AffectedProjects}");
-            lines.Add(string.Empty);
-            lines.Add("Affected Versions:");
-            if (finding.AffectedVersions.Count == 0)
-                lines.Add("- Unknown");
-            else
-            {
-                foreach (var version in finding.AffectedVersions)
-                    lines.Add($"- {version}");
-            }
-
-            lines.Add(string.Empty);
-            lines.Add("Advisories:");
-            if (finding.Advisories.Count == 0)
-                lines.Add("- None");
-            else
-            {
-                foreach (var advisory in finding.Advisories)
-                {
-                    var cvss = advisory.CvssScore.HasValue ? $" (CVSS {advisory.CvssScore.Value:0.0})" : string.Empty;
-                    lines.Add($"- {advisory.AdvisoryId}{cvss}");
-                }
-            }
-
-            lines.Add(string.Empty);
-            lines.Add("Categories:");
-            foreach (var category in finding.Categories)
-                lines.Add($"- {category.Category}: {category.Count}");
-
-            lines.Add(string.Empty);
-            lines.Add("Recommendation:");
-            lines.Add(finding.Recommendation);
-            lines.Add(string.Empty);
-        }
-    }
-
-    private static void AddModernizationScorecardSection(List<string> lines, ReportDataUtils.ModernizationScorecardData scorecard)
-    {
-        lines.Add("## Modernization Scorecard");
-        lines.Add(string.Empty);
-        lines.Add("The Modernization Scorecard provides a high-level overview of the health and modernization status of the analyzed solutions and projects. Each area is scored on a scale from 0 to 100, with higher scores indicating better health and modernization practices.");
-        lines.Add(string.Empty);
-        lines.Add("| Area | Score |");
-        lines.Add("|---|---:|");
-        lines.Add($"| Framework Currency | {scorecard.FrameworkCurrency} |");
-        lines.Add($"| Package Health | {scorecard.PackageHealth} |");
-        lines.Add($"| Security Posture | {scorecard.SecurityPosture} |");
-        lines.Add($"| Dependency Hygiene | {scorecard.DependencyHygiene} |");
-        lines.Add($"| Repository Modernity | {scorecard.RepositoryModernity} |");
-        lines.Add(string.Empty);
-        lines.Add($"Overall Score: {scorecard.OverallScore} / 100");
-        lines.Add(string.Empty);
-    }
-
-    private static int CountAffectedProjects(IReadOnlyList<ProjectInventory> projects, string packageId)
-    {
-        return projects
-            .Where(project => project.Dependencies.Any(d =>
-                string.Equals(d.DependencyType, "Package", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(d.Name, packageId, StringComparison.OrdinalIgnoreCase)))
-            .Select(project => string.IsNullOrWhiteSpace(project.ProjectPath) ? project.ProjectName : project.ProjectPath)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Count();
-    }
-
-    private static string BuildTopFindingRecommendation(string packageId, RiskSeverity highestSeverity, List<string> versions)
-    {
-        if (highestSeverity >= RiskSeverity.High)
-            return $"Upgrade {packageId} to the latest secure release as soon as possible.";
-
-        if (versions.Count > 1)
-            return $"Standardize {packageId} to a single supported version.";
-
-        return $"Review {packageId} and plan remediation in the next maintenance cycle.";
-    }
-
-    private static string? TryParsePackageId(string? description)
-    {
-        if (string.IsNullOrWhiteSpace(description))
-            return null;
-
-        var parts = description.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length > 0 ? parts[0] : null;
-    }
-
-    private static string? TryParsePackageVersion(string? description)
-    {
-        if (string.IsNullOrWhiteSpace(description))
-            return null;
-
-        var parts = description.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length > 1 ? parts[1].TrimEnd(':') : null;
-    }
-
-    private static string? TryParseAdvisoryId(string? evidence)
-    {
-        if (string.IsNullOrWhiteSpace(evidence))
-            return null;
-
-        return evidence.Split('|', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-    }
-
-
-    private static string BuildCombinedMarkdown(ReportData data)
-    {
+        var projects = data.Solutions.SelectMany(s => s.Projects).ToList();
+        var dashboard = ReportDataUtils.BuildExecutiveRiskAssessmentData(projects, data.Analysis);
+        var scorecard = ReportDataUtils.BuildModernizationScorecard(data.Solutions, projects, data.Analysis);
+        var findings = ReportDataUtils.BuildTopFindings(projects, data.Analysis);
         var lines = new List<string>
         {
             "# SharpShift Modernization Report",
-            string.Empty,
-            $"Generated: {DateTimeOffset.UtcNow:yyyy-MM-dd HH:mm:ss} UTC",
-            string.Empty,
-            "## Executive Summary",
-            string.Empty
+            "",
+            "Software Estate Modernization Assessment",
+            "",
+            "Created For: My Client",
+            "",
+            $"{projects.Count} Projects Analyzed | {(data.Analysis is null ? "Unavailable" : data.Analysis.RiskFindings.Count)} Risk Findings | {(data.Analysis is null ? "Unavailable" : data.Analysis.Dependencies.Count)} Unique Dependencies",
+            "",
+            $"Assessment Date: {DateTimeOffset.UtcNow:yyyy-MM-dd}",
+            "",
+            "AuthoredBy: Kerry Loynd",
+            "",
+            "## Executive Dashboard",
+            "",
+            "### KPI Cards",
+            "",
+            "| Metric | Value |",
+            "|---|---:|",
+            $"| Solutions | {data.Solutions.Count} |",
+            $"| Projects | {projects.Count} |",
+            $"| Risk Findings | {(data.Analysis is null ? "Unavailable" : data.Analysis.RiskFindings.Count)} |",
+            $"| Vulnerable Packages | {(data.Analysis is null ? "Unavailable" : dashboard.Vulnerabilities.Critical + dashboard.Vulnerabilities.High + dashboard.Vulnerabilities.Medium + dashboard.Vulnerabilities.Low)} |",
+            $"| Critical | {(data.Analysis is null ? "Unavailable" : dashboard.Vulnerabilities.Critical)} |",
+            $"| High | {(data.Analysis is null ? "Unavailable" : dashboard.Vulnerabilities.High)} |",
+            $"| Medium | {(data.Analysis is null ? "Unavailable" : dashboard.Vulnerabilities.Medium)} |",
+            $"| Low | {(data.Analysis is null ? "Unavailable" : dashboard.Vulnerabilities.Low)} |",
+            $"| Legacy Framework Projects | {dashboard.LegacyProjectFiles} |",
+            $"| Solutions Not In Version Control | {data.Solutions.Count(s => string.IsNullOrWhiteSpace(s.RepositoryUrl))} |",
+            "",
+            perSolution
+                ? "Note: Analysis findings and dependency metrics are aggregated at estate level and may include findings outside this solution; project and solution metrics are scoped to this solution."
+                : "Note: Analysis findings are currently aggregated at the estate level and may include findings outside any single solution.",
+            ""
         };
 
-        var projects = data.Solutions.SelectMany(s => s.Projects).ToList();
-        var dashboard = BuildExecutiveRiskAssessmentData(projects, data.Analysis);
-        var topFindings = BuildTopFindings(projects, data.Analysis);
-        var scorecard = BuildModernizationScorecard(data.Solutions, projects, data.Analysis);
-        lines.Add($"- Solutions: {data.Solutions.Count}");
-        lines.Add($"- Projects: {projects.Count}");
-        lines.Add($"- Unique dependencies: {data.Analysis?.Dependencies.Count ?? 0}");
-        lines.Add($"- Dependency instances: {data.Analysis?.Dependencies.Values.Sum(d => d.TotalInstances) ?? 0}");
-        lines.Add($"- Risk findings: {data.Analysis?.RiskFindings.Count ?? 0}");
-        lines.Add(string.Empty);
+        if (perSolution)
+            lines.InsertRange(6, [$"Solution: {Escape(data.Solutions[0].SolutionName)}", ""]);
 
-        lines.Add("## Executive Risk Assessment");
-        lines.Add(string.Empty);
-        lines.Add("Note: Analysis findings are currently aggregated at estate level and may include findings outside any single solution.");
-        lines.Add(string.Empty);
-        lines.Add($"Overall Risk: {dashboard.OverallRisk}");
-        lines.Add($"- Weighted Risk Score: {dashboard.WeightedRiskScore} (Weighted total is {ReportDataUtils.ComputeWeightedTotal(dashboard.Vulnerabilities)} across {ReportDataUtils.ComputeTotalFindings(dashboard.Vulnerabilities)} findings)");
-        lines.Add(string.Empty);
-        lines.Add($"- Critical Vulnerabilities: {dashboard.Vulnerabilities.Critical}");
-        lines.Add($"- High Vulnerabilities: {dashboard.Vulnerabilities.High}");
-        lines.Add($"- Medium Vulnerabilities: {dashboard.Vulnerabilities.Medium}");
-        lines.Add($"- Low Vulnerabilities: {dashboard.Vulnerabilities.Low}");
-        lines.Add(string.Empty);
-        lines.Add($"- Deprecated Packages: {dashboard.DeprecatedPackageFindings}");
-        lines.Add($"- Out-of-Support Frameworks: {dashboard.OutOfSupportFrameworkProjects.Count()} projects");
-        lines.Add($"- Legacy Project Files: {dashboard.LegacyProjectFiles} projects");
-        lines.Add($"- Solutions Not In Version Control: {data.Solutions.Count(s => string.IsNullOrWhiteSpace(s.RepositoryUrl))}");
-        lines.Add(string.Empty);
-        lines.Add("### Recommended Priorities");
-        lines.Add(string.Empty);
-        BuildRecommendedPriorities(lines, data.Analysis ?? new(), data.Solutions, projects);
-        lines.Add(string.Empty);
-        AddModernizationScorecardSection(lines, scorecard);
-        lines.Add(string.Empty);
-
-        AddTopFindingsSection(lines, topFindings);
-
-        lines.Add("### Framework Distribution");
-        lines.Add(string.Empty);
-        foreach (var group in projects
-                     .GroupBy(p => string.IsNullOrWhiteSpace(p.Framework) ? "Unknown" : p.Framework)
-                     .OrderByDescending(g => g.Count())
-                     .ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
-        {
-            lines.Add($"- {group.Key}: {group.Count()}");
-        }
-        lines.Add(string.Empty);
-
-        lines.Add("### Project Type Distribution");
-        lines.Add(string.Empty);
-        foreach (var group in projects
-                     .GroupBy(p => string.IsNullOrWhiteSpace(p.ProjectType) ? "Unknown" : p.ProjectType)
-                     .OrderByDescending(g => g.Count())
-                     .ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
-        {
-            lines.Add($"- {group.Key}: {group.Count()}");
-        }
-        lines.Add(string.Empty);
-
-        lines.Add("### Risk Severity Breakdown");
-        lines.Add(string.Empty);
-        if (data.Analysis?.RiskFindings.Count > 0)
-        {
-            foreach (var group in data.Analysis.RiskFindings
-                         .GroupBy(r => r.Severity)
-                         .OrderByDescending(g => (int)g.Key))
-            {
-                lines.Add($"- {group.Key}: {group.Count()}");
-            }
-        }
+        if (data.Analysis is null)
+            lines.Add("Overall Risk: Unavailable (analysis data is unavailable).");
         else
         {
-            lines.Add("- No risk findings available.");
+            lines.Add($"Overall Risk: {dashboard.OverallRisk}");
+            lines.Add($"Weighted Risk Score: {dashboard.WeightedRiskScore} (Weighted total is {ReportDataUtils.ComputeWeightedTotal(dashboard.Vulnerabilities)} across {ReportDataUtils.ComputeTotalFindings(dashboard.Vulnerabilities)} findings)");
         }
-        lines.Add(string.Empty);
 
-        lines.Add("### Dependency Health Summary");
-        lines.Add(string.Empty);
-        var deprecatedCount = data.Analysis?.RiskFindings.Count(r =>
-            string.Equals(r.Category, "Dependency.Deprecated", StringComparison.OrdinalIgnoreCase)) ?? 0;
-        var vulnerableCount = data.Analysis?.RiskFindings.Count(r =>
-            string.Equals(r.Category, "Dependency.Vulnerability", StringComparison.OrdinalIgnoreCase)) ?? 0;
-        lines.Add($"- Deprecated package findings: {deprecatedCount}");
-        lines.Add($"- Vulnerability findings: {vulnerableCount}");
-        lines.Add(string.Empty);
+        lines.AddRange(["", "### Scorecard", "", "| Area | Score |", "|---|---:|"]);
+        lines.Add($"| Framework Currency | {scorecard.FrameworkCurrency} / 100 |");
+        lines.Add($"| Package Health | {(data.Analysis is null ? "Unavailable" : $"{scorecard.PackageHealth} / 100")} |");
+        lines.Add($"| Security Posture | {(data.Analysis is null ? "Unavailable" : $"{scorecard.SecurityPosture} / 100")} |");
+        lines.Add($"| Dependency Hygiene | {(data.Analysis is null ? "Unavailable" : $"{scorecard.DependencyHygiene} / 100")} |");
+        lines.Add($"| Repository Modernity | {scorecard.RepositoryModernity} / 100 |");
 
-        lines.Add("# Appendix A");
-        lines.Add("## Out-of-Support Framework Projects");
-        lines.Add(string.Empty);
+        lines.AddRange(["", "## Action Plan", ""]);
+        foreach (var group in ReportContent.BuildActionPlan(data.Analysis, data.Solutions, projects))
+        {
+            lines.Add($"### {group.Title}");
+            lines.Add("");
+            foreach (var item in group.Items)
+                lines.Add($"- {Escape(item)}");
+            if (data.Analysis is null && group.Title != "Strategic (90+ Days)")
+                lines.Add("- Analysis-dependent actions are unavailable.");
+            lines.Add("");
+        }
+
+        lines.AddRange(["## Estate Analysis", ""]);
+        AddDistribution(lines, "Framework Distribution", projects.Select(p => p.Framework));
+        AddDistribution(lines, "Project Type Distribution", projects.Select(p => p.ProjectType));
+        if (data.Analysis is null)
+            lines.AddRange(["Risk and dependency analysis is unavailable.", ""]);
+        else
+        {
+            lines.AddRange(["### Risk Severity Breakdown", ""]);
+            var riskGroups = data.Analysis.RiskFindings.GroupBy(r => r.Severity).OrderByDescending(g => (int)g.Key).ToList();
+            if (riskGroups.Count == 0)
+                lines.Add("No data available.");
+            else
+            {
+                lines.AddRange(["| Severity | Count |", "|---|---:|"]);
+                foreach (var group in riskGroups)
+                    lines.Add($"| {Escape(group.Key.ToString())} | {group.Count()} |");
+            }
+            lines.AddRange(["", "### Dependency Health Summary", "", "| Finding | Count |", "|---|---:|"]);
+            lines.Add($"| Deprecated findings | {data.Analysis.RiskFindings.Count(r => string.Equals(r.Category, "Dependency.Deprecated", StringComparison.OrdinalIgnoreCase))} |");
+            lines.Add($"| Vulnerability findings | {data.Analysis.RiskFindings.Count(r => string.Equals(r.Category, "Dependency.Vulnerability", StringComparison.OrdinalIgnoreCase))} |");
+            lines.Add("");
+        }
+
+        lines.AddRange(["## Appendix A: Top Findings", ""]);
+        if (data.Analysis is null)
+            lines.Add("Analysis data is unavailable.");
+        else if (findings.Count == 0)
+            lines.Add("No dependency findings available.");
+        else
+        {
+            for (var i = 0; i < findings.Count; i++)
+            {
+                var finding = findings[i];
+                lines.Add($"### {i + 1}. {Escape(finding.PackageId)}");
+                lines.Add("");
+                lines.Add($"Affected Projects: {finding.AffectedProjects}");
+                lines.AddRange(["", "Affected Versions:"]);
+                if (finding.AffectedVersions.Count == 0)
+                    lines.Add("- Unknown");
+                foreach (var version in finding.AffectedVersions)
+                    lines.Add($"- {Escape(version)}");
+                lines.AddRange(["", "Advisories:"]);
+                if (finding.Advisories.Count == 0)
+                    lines.Add("- None");
+                foreach (var advisory in finding.Advisories)
+                    lines.Add($"- {Escape(advisory.AdvisoryId)}{(advisory.CvssScore.HasValue ? $" (CVSS {advisory.CvssScore.Value:0.0})" : "")}");
+                lines.AddRange(["", "Categories:"]);
+                foreach (var category in finding.Categories)
+                    lines.Add($"- {Escape(category.Category)}: {category.Count}");
+                lines.AddRange(["", "Recommendation:", Escape(finding.Recommendation), ""]);
+            }
+        }
+
+        lines.AddRange(["", "## Appendix B: Out-of-Support Framework Projects", ""]);
         foreach (var project in dashboard.OutOfSupportFrameworkProjects.OrderBy(p => p.ProjectName, StringComparer.OrdinalIgnoreCase))
-        {
-            lines.Add($"- {project.ProjectName} ({project.Framework})");
-        }
-        lines.Add(string.Empty);
+            lines.Add($"- {Escape(project.ProjectName)} ({Escape(project.Framework)})");
 
-        lines.Add("# Appendix B");
-        lines.Add("## Solutions");
-        lines.Add(string.Empty);
-        foreach (var solution in data.Solutions.OrderBy(n => n.SolutionName, StringComparer.OrdinalIgnoreCase))
+        lines.AddRange(["", "## Appendix C: All Inventoried Solutions", ""]);
+        foreach (var solution in data.Solutions.OrderBy(s => s.SolutionName, StringComparer.OrdinalIgnoreCase))
         {
-            lines.Add($"### {solution.SolutionName}");
-            lines.Add(string.Empty);
-            lines.Add($"- Path: {solution.SolutionPath}");
-            lines.Add($"- Projects: {solution.Projects.Count}");
+            lines.Add($"### {Escape(solution.SolutionName)}");
+            lines.AddRange(["", $"- Path: {Escape(solution.SolutionPath)}", $"- Projects: {solution.Projects.Count}"]);
             if (solution.Summary.Count > 0)
             {
                 lines.Add("- Summary:");
-                foreach (var kvp in solution.Summary.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
-                {
-                    lines.Add($"  - {kvp.Key}: {kvp.Value}");
-                }
+                foreach (var entry in solution.Summary.OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase))
+                    lines.Add($"  - {Escape(entry.Key)}: {Escape(entry.Value?.ToString())}");
             }
-            lines.Add(string.Empty);
-
-            lines.Add("| Project | Is SDK Style | Type | Framework | Is Legacy | Path | Dependencies | ");
-            lines.Add("|---|---|---|---|---|---|---|");
+            lines.AddRange(["", "| Project | Is SDK Style | Type | Framework | Is Legacy | Dependencies |", "|---|---|---|---|---|---:|"]);
             foreach (var project in solution.Projects.OrderBy(p => p.ProjectName, StringComparer.OrdinalIgnoreCase))
-            {
-                var isLegacy = project.IsLegacyProject ? "Yes" : "No";
-                lines.Add($"| {Escape(project.ProjectName)} | {Escape(project.IsSdkStyle.ToString())} | {Escape(project.ProjectType)} | {Escape(project.Framework)} | {Escape(isLegacy)} | {Escape(project.ProjectPath)} | {project.Dependencies.Count} |");
-            }
-            lines.Add(string.Empty);
+                lines.Add($"| {Escape(project.ProjectName)} | {(project.IsSdkStyle ? "Yes" : "No")} | {Escape(project.ProjectType)} | {Escape(project.Framework)} | {(project.IsLegacyProject ? "Yes" : "No")} | {project.Dependencies.Count} |");
+            lines.Add("");
         }
 
-        lines.Add("# Appendix C");
-        lines.Add("## Dependency Summary");
-        lines.Add(string.Empty);
-        if (data.Analysis?.Dependencies.Count > 0)
+        lines.AddRange(["## Appendix D: Dependency Summary", ""]);
+        if (data.Analysis is null)
+            lines.Add("Analysis data is unavailable.");
+        else if (data.Analysis.Dependencies.Count == 0)
+            lines.Add("No dependency analysis data available.");
+        else
         {
-            lines.Add("| Name | Type | Source | Instances | Versions |");
-            lines.Add("|---|---|---|---:|---|");
-            foreach (var dep in data.Analysis.Dependencies.Values
-                         .OrderByDescending(d => d.TotalInstances)
-                         .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase))
+            lines.AddRange(["| Name | Type | Source | Instances | Versions |", "|---|---|---|---:|---|"]);
+            foreach (var dep in data.Analysis.Dependencies.Values.OrderByDescending(d => d.TotalInstances).ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase))
             {
-                var versions = dep.Version is null || dep.Version.Count == 0
-                    ? string.Empty
-                    : string.Join(", ", dep.Version.OrderBy(v => v.Key, StringComparer.OrdinalIgnoreCase).Select(v => $"{v.Key} ({v.Value})"));
+                var versions = dep.Version is null ? "" : string.Join(", ", dep.Version.OrderBy(v => v.Key, StringComparer.OrdinalIgnoreCase).Select(v => $"{v.Key} ({v.Value})"));
                 lines.Add($"| {Escape(dep.Name)} | {Escape(dep.DependencyType)} | {Escape(dep.Source)} | {dep.TotalInstances} | {Escape(versions)} |");
             }
         }
+
+        lines.AddRange(["", "## Appendix E: Risk Findings Details", ""]);
+        if (data.Analysis is null)
+            lines.Add("Analysis data is unavailable.");
+        else if (data.Analysis.RiskFindings.Count == 0)
+            lines.Add("No risk findings data available.");
         else
         {
-            lines.Add("No dependency analysis data available.");
-        }
-        lines.Add(string.Empty);
-
-        lines.Add("# Appendix D");
-        lines.Add("## Risk Findings Details");
-        lines.Add(string.Empty);
-        if (data.Analysis?.RiskFindings.Count > 0)
-        {
-            lines.Add("| Category | Severity | Description | Evidence |");
-            lines.Add("|---|---|---|---|");
-            foreach (var finding in data.Analysis.RiskFindings)
-            {
+            lines.AddRange(["| Category | Severity | Description | Evidence |", "|---|---|---|---|"]);
+            foreach (var finding in data.Analysis.RiskFindings.OrderByDescending(f => f.Severity).ThenBy(f => f.Category, StringComparer.OrdinalIgnoreCase))
                 lines.Add($"| {Escape(finding.Category)} | {Escape(finding.Severity.ToString())} | {Escape(finding.Description)} | {Escape(finding.Evidence)} |");
-            }
         }
-        else
-        {
-            lines.Add("No risk findings available.");
-        }
-        lines.Add(string.Empty);
-
         return string.Join(Environment.NewLine, lines) + Environment.NewLine;
     }
 
-    private static string Escape(string? value)
+    private static void AddDistribution(List<string> lines, string title, IEnumerable<string?> values)
     {
-        return string.IsNullOrWhiteSpace(value)
-            ? string.Empty
-            : value.Replace("|", "\\|").Replace("\r", " ").Replace("\n", " ").Trim();
-    }
-
-    private static string BuildPerSolutionMarkdown(SharpShift.Inventory.Core.Models.SolutionInventory solution, SharpShift.Inventory.Core.Models.ProjectAnalysisResult? analysis)
-    {
-        var dashboard = BuildExecutiveRiskAssessmentData(solution.Projects, analysis);
-        var topFindings = BuildTopFindings(solution.Projects, analysis);
-        var scorecard = BuildModernizationScorecard([solution], solution.Projects, analysis);
-
-        var lines = new List<string>
-        {
-            $"# SharpShift Solution Report: {solution.SolutionName}",
-            string.Empty,
-            $"Generated: {DateTimeOffset.UtcNow:yyyy-MM-dd HH:mm:ss} UTC",
-            string.Empty,
-            "## Solution Overview",
-            string.Empty,
-            $"- Solution Name: {solution.SolutionName}",
-            $"- Solution Path: {solution.SolutionPath}",
-            $"- Project Count: {solution.Projects.Count}",
-            string.Empty
-        };
-
-        if (solution.Summary.Count > 0)
-        {
-            lines.Add("### Summary Metadata");
-            lines.Add(string.Empty);
-            foreach (var kvp in solution.Summary.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
-            {
-                lines.Add($"- {kvp.Key}: {kvp.Value}");
-            }
-            lines.Add(string.Empty);
-        }
-
-        lines.Add("## Executive Risk Assessment");
-        lines.Add(string.Empty);
-        lines.Add("Note: Analysis findings are currently aggregated at estate level and may include findings outside this single solution.");
-        lines.Add(string.Empty);
-        lines.Add($"Overall Risk: {dashboard.OverallRisk}");
-        lines.Add($"- Weighted Risk Score: {dashboard.WeightedRiskScore} (Weighted total is {ReportDataUtils.ComputeWeightedTotal(dashboard.Vulnerabilities)} across {ReportDataUtils.ComputeTotalFindings(dashboard.Vulnerabilities)} findings)");
-        lines.Add(string.Empty);
-        lines.Add($"- Critical Vulnerabilities: {dashboard.Vulnerabilities.Critical}");
-        lines.Add($"- High Vulnerabilities: {dashboard.Vulnerabilities.High}");
-        lines.Add($"- Medium Vulnerabilities: {dashboard.Vulnerabilities.Medium}");
-        lines.Add($"- Low Vulnerabilities: {dashboard.Vulnerabilities.Low}");
-        lines.Add(string.Empty);
-        lines.Add($"- Deprecated Packages: {dashboard.DeprecatedPackageFindings}");
-        lines.Add($"- Out-of-Support Frameworks: {dashboard.OutOfSupportFrameworkProjects.Count()} projects");
-        lines.Add($"- Legacy Project Files: {dashboard.LegacyProjectFiles} projects");
-        lines.Add($"- Solution In Version Control: {(string.IsNullOrWhiteSpace(solution.RepositoryUrl)? "No" : "Yes")}");
-        lines.Add(string.Empty);
-
-        lines.Add("### Recommended Priorities");
-        lines.Add(string.Empty);
-        BuildRecommendedPriorities(lines, analysis!, [solution], solution.Projects);
-        lines.Add(string.Empty);
-
-        AddModernizationScorecardSection(lines, scorecard);
-        lines.Add(string.Empty);
-
-        AddTopFindingsSection(lines, topFindings);
-
-        lines.Add("## Risk Findings");
-        lines.Add(string.Empty);
-        if (analysis?.RiskFindings.Count > 0)
-        {
-            lines.Add("| Category | Severity | Description | Evidence |");
-            lines.Add("|---|---|---|---|");
-            foreach (var finding in analysis.RiskFindings)
-            {
-                lines.Add($"| {Escape(finding.Category)} | {Escape(finding.Severity.ToString())} | {Escape(finding.Description)} | {Escape(finding.Evidence)} |");
-            }
-        }
+        var groups = values.GroupBy(value => string.IsNullOrWhiteSpace(value) ? "Unknown" : value)
+            .OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase).ToList();
+        var total = groups.Sum(g => g.Count());
+        lines.AddRange([$"### {title}", ""]);
+        if (total == 0)
+            lines.Add("No data available.");
         else
         {
-            lines.Add("No risk findings available.");
+            lines.AddRange(["| Category | Count | Percentage |", "|---|---:|---:|"]);
+            foreach (var group in groups)
+                lines.Add($"| {Escape(group.Key)} | {group.Count()} | {100.0 * group.Count() / total:0.#}% |");
         }
-        lines.Add(string.Empty);
-
-         lines.Add("## Analysis Note");
-        lines.Add(string.Empty);
-        if (analysis is null)
-        {
-            lines.Add("No analysis data was available when this report was generated.");
-        }
-        else
-        {
-            lines.Add("Current analysis output is aggregated at estate level. Dependency and risk metrics are global and not attributed to this solution only.");
-            lines.Add(string.Empty);
-            lines.Add($"- Global unique dependencies: {analysis.Dependencies.Count}");
-            lines.Add($"- Global dependency instances: {analysis.Dependencies.Values.Sum(d => d.TotalInstances)}");
-            lines.Add($"- Global risk findings: {analysis.RiskFindings.Count}");
-        }
-
-
-        lines.Add("## Appendix: Out-of-Support Framework Projects");
-        lines.Add(string.Empty);
-        foreach (var project in dashboard.OutOfSupportFrameworkProjects.OrderBy(p => p.ProjectName, StringComparer.OrdinalIgnoreCase))
-        {
-            lines.Add($"- {project.ProjectName} ({project.Framework})");
-        }
-        lines.Add(string.Empty);
-
-        lines.Add("## Appendix: Projects");
-        lines.Add(string.Empty);
-        lines.Add("| Project | Is SDK Style | Type | Framework | Is Legacy | Path | Dependencies | ");
-        lines.Add("|---|---|---|---|---|---|---|");
-        foreach (var project in solution.Projects.OrderBy(p => p.ProjectName, StringComparer.OrdinalIgnoreCase))
-        {
-            var isLegacy = project.IsLegacyProject ? "Yes" : "No";
-            lines.Add($"| {Escape(project.ProjectName)} | {Escape(project.IsSdkStyle.ToString())} | {Escape(project.ProjectType)} | {Escape(project.Framework)} | {Escape(isLegacy)} | {Escape(project.ProjectPath)} | {project.Dependencies.Count} |");
-        }
-        lines.Add(string.Empty);
-
-
-        return string.Join(Environment.NewLine, lines) + Environment.NewLine;
+        lines.Add("");
     }
 
-    private static List<string> BuildRecommendedPriorities(List<string> lines, ProjectAnalysisResult analysis, IEnumerable<SolutionInventory> solutions, List<ProjectInventory> projects)
-    {
-        int recommendationCount = 1;
-
-        if (analysis?.RiskFindings.Count > 0)
-        {
-            var vulnerablePackages = analysis.RiskFindings
-                .Where(r => string.Equals(r.Category, "Dependency.Vulnerability", StringComparison.OrdinalIgnoreCase)
-                            && r.Severity.Equals(RiskSeverity.Critical))
-                .Count();
-
-            if (vulnerablePackages > 0)
-            {
-                lines.Add($"{recommendationCount}. Address packages with critical vulnerabilities: {vulnerablePackages}");
-                recommendationCount++;
-            }
-
-            vulnerablePackages = analysis.RiskFindings
-                .Where(r => string.Equals(r.Category, "Dependency.Vulnerability", StringComparison.OrdinalIgnoreCase)
-                            && r.Severity.Equals(RiskSeverity.High))
-                .Count();
-
-            if (vulnerablePackages > 0)
-            {
-                lines.Add($"{recommendationCount}. Address packages with high vulnerabilities: {vulnerablePackages}");
-                recommendationCount++;
-            }
-
-            var deprecatedPackages = analysis.RiskFindings
-                .Where(r => string.Equals(r.Category, "Dependency.Deprecated", StringComparison.OrdinalIgnoreCase))
-                .Count();
-
-            if (deprecatedPackages > 0)
-            {
-                lines.Add($"{recommendationCount}. Upgrade or remove deprecated packages: {deprecatedPackages}");
-                recommendationCount++;
-            }
-        }
-
-        var outOfSupportProjects = projects
-            .Where(p => ReportDataUtils.ClassifyFrameworkSupportStatus(p.Framework) == FrameworkSupportStatus.OutOfSupport)
-            .Count();
-        if (outOfSupportProjects > 0)
-        {
-            lines.Add($"{recommendationCount}. Upgrade Out-of-Support framework projects: {outOfSupportProjects}");
-            recommendationCount++;
-        }
-
-        var solutionsWithoutVersionControl = solutions
-            .Where(p => string.IsNullOrWhiteSpace(p.RepositoryUrl))
-            .Count();
-        if (solutionsWithoutVersionControl > 0)
-        {
-                lines.Add($"{recommendationCount}. Add solutions to version control: {solutionsWithoutVersionControl}");
-                recommendationCount++;
-        }
-
-        return lines;
-    }
+    private static string Escape(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? "" : value.Trim()
+            .Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;")
+            .Replace("\\", "\\\\").Replace("|", "\\|").Replace("*", "\\*")
+            .Replace("_", "\\_").Replace("`", "\\`").Replace("[", "\\[")
+            .Replace("]", "\\]").Replace("#", "\\#").Replace("\r", " ").Replace("\n", " ");
 }

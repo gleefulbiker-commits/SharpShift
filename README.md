@@ -104,4 +104,6 @@ If you’d rather host it in Azure, Microsoft offers [Azure Managed Redis](https
 - Dependency health checks are best-effort and non-fatal. Network/API failures are logged as warnings and do not stop analysis.
 - Health checks currently target package dependencies with explicit versions. Dependencies without versions are not checked.
 - External data sources include NuGet V3 and OSV; large scans may encounter external rate limits.
-- Per-solution markdown renders `Risk Findings` directly under solution overview/summary metadata.
+- Markdown and PDF reports contain a title, executive dashboard, action plan, estate analysis, and appendices for top findings, out-of-support frameworks, solutions, dependencies, and risks. Per-solution reports scope inventory and project metrics to that solution, but dependency and risk analysis remains estate-wide; the reports explicitly note this mixed scope.
+- The report title currently uses the PDF's fixed placeholder client and author values (`My Client` and `Kerry Loynd`).
+- Markdown replaces PDF charts with tables and does not reproduce page layout, page numbers, colors, or score bars. Table appearance depends on the Markdown renderer.
