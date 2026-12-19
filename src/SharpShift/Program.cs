@@ -55,6 +55,7 @@ namespace SharpShift
 
                 var defaultInventoryFilename = _configuration["OutputFilename"] ?? "inventory.json";
                 var defaultAnalysisFilename = _configuration["AnalysisOutputFilename"] ?? "analysis.json";
+                var defaultAssessmentFilename = _configuration["AnalysisAssessmentFilename"] ?? "assessment-findings.json";
                 var defaultReportBaseFilename = _configuration["ReportBaseFilename"] ?? "reports";
                 Environment.SetEnvironmentVariable("GITHUB_ACCOUNTS", _configuration["GitHubAccounts"] ?? "alemnor");
                 var command = args[0].ToLowerInvariant();
@@ -65,10 +66,21 @@ namespace SharpShift
                     "analyze" => await RunAnalysis(args, defaultInventoryFilename, defaultAnalysisFilename, logger),
                     "report" => await GenerateReport(args, defaultInventoryFilename, defaultAnalysisFilename, defaultReportBaseFilename, logger),
                     "runall" => await RunAll(args, defaultInventoryFilename, defaultAnalysisFilename, defaultReportBaseFilename, logger, provider, loggerFactory),
+                    "assess-code" => await AssessCode(args, defaultInventoryFilename, defaultAssessmentFilename, logger),
                     _ => throw new InvalidOperationException($"Invalid command. '{args[0]}' is not a valid subcommand.")
                 };
 
                 return result;
+            }
+            catch (ArgumentException ex)
+            {
+                logger.LogError(ex, "Invalid argument.");
+                return 5;
+            }
+            catch (NotImplementedException ex)
+            {
+                logger.LogError(ex, "Method not yet implemented: {Message}", ex.Message);
+                return 4;
             }
             catch (Exception ex)
             {
@@ -79,13 +91,13 @@ namespace SharpShift
 
         private static async Task<int> RunScan(
             string[] args,
-            string defaultOutputFilename,
+            string defaultInventoryFilename,
             string defaultAnalysisFilename,
             ILogger logger,
             IServiceProvider provider,
             ILoggerFactory loggerFactory)
         {
-            var (path, output, _, clean, analyzeCloned, gitUrlsPath, tfvcUrlsPath, _) = ParseArguments(args, defaultOutputFilename, defaultAnalysisFilename);
+            var (path, output, _, clean, analyzeCloned, gitUrlsPath, tfvcUrlsPath, _) = ParseArguments(args, defaultInventoryFilename, defaultAnalysisFilename);
 
             return await ScanRepositories(path, output, clean, analyzeCloned, gitUrlsPath, tfvcUrlsPath, logger, provider, loggerFactory);
         }
@@ -341,6 +353,41 @@ namespace SharpShift
                 return reportResult;
             }
             return 0; // All commands succeeded
+        }
+
+        public static async Task<int> AssessCode(
+            string[] args,
+            string defaultInventoryFilename,
+            string defaultAssessmentFilename,
+            ILogger logger)
+        {
+            // Validate inventory filename
+            var inventoryFileName = Path.GetFileName(defaultInventoryFilename);
+            if (inventoryFileName != "inventory.json")
+            {
+                throw new ArgumentException("Invalid inventory file", nameof(defaultInventoryFilename));
+            }
+
+            // Validate assessment filename
+            var assessmentFileName = Path.GetFileName(defaultAssessmentFilename);
+            if (assessmentFileName != "assessment-findings.json")
+            {
+                throw new ArgumentException("Invalid assessment file", nameof(defaultAssessmentFilename));
+            }
+
+            // Read inventory file
+            var inventoryContent = File.ReadAllText(defaultInventoryFilename);
+
+            // Deserialize using InventoryOutputReader
+            var resolver = new DefaultJsonTypeInfoResolver();
+            var options = new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                TypeInfoResolver = resolver
+            };
+            var _ = InventoryOutputReader.Deserialize(inventoryContent, options);
+
+            return 0;
         }
 
         private static async Task<LicenseAuthorizationClient?> CreateLicenseAuthorizationClientAsync()
