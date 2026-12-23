@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="SharpShift.Inventory.Core/SharpShift.Inventory.Core.csproj" />
+  <Project Path="SharpShift.Inventory.Assessment/SharpShift.Inventory.Assessment.csproj" Id="61f83a0c-bd1f-4b91-a1b9-27ed3890a304" />
   <Project Path="SharpShift.Inventory.Cli/SharpShift.Inventory.Cli.csproj" />
   <Project Path="SharpShift.Inventory.Discovery/SharpShift.Inventory.Discovery.csproj" />
   <Project Path="SharpShift.Inventory.Licensing.Issuer/SharpShift.Inventory.Licensing.Issuer.csproj" />

@@ -1,30 +1,83 @@
+using Azure;
+using Azure.Identity;
+using Azure.Security.KeyVault.Secrets;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Microsoft.SemanticKernel;
+using Microsoft.SemanticKernel.ChatCompletion;
+using Microsoft.SemanticKernel.Connectors.OpenAI;
+using SharpShift.Inventory.Assessment;
 using SharpShift.Inventory.Cli;
 using SharpShift.Inventory.Core.Interfaces;
-using SharpShift.Inventory.Core.Models;
 using SharpShift.Inventory.Core.Licensing;
+using SharpShift.Inventory.Core.Models;
 using SharpShift.Inventory.Core.Utilities;
+using SharpShift.Inventory.DependencyAnalysis;
 using SharpShift.Inventory.Discovery;
 using SharpShift.Inventory.ProjectAnalysis;
 using SharpShift.Inventory.Reporting;
-using SharpShift.Inventory.DependencyAnalysis;
 using SharpShift.LoggerMessages;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using System.Text.RegularExpressions;
 
 namespace SharpShift
 {
     public static class Program
     {
-        private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+        private static readonly DefaultJsonTypeInfoResolver resolver = new();
+
+        private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web) 
+        {
+            WriteIndented = true,
+            TypeInfoResolver = resolver
+        };
+
         private static readonly IConfigurationRoot _configuration = new ConfigurationBuilder()
             .AddJsonFile("appsettings.json", optional: true)
             .Build();
 
+        private static string GetOpenAIApiKeyFromKeyVault()
+        {
+            var vaultName = Environment.GetEnvironmentVariable("KEY_VAULT_NAME") ?? _configuration["KEY_VAULT_NAME"];
+            if (string.IsNullOrWhiteSpace(vaultName) ||
+                !Regex.IsMatch(vaultName, @"\A[a-zA-Z0-9][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]\z") ||
+                vaultName.Contains("--"))
+            {
+                throw new InvalidOperationException("Set KEY_VAULT_NAME to a valid Azure Key Vault name.");
+            }
+
+            var secretName = _configuration["OpenAI:ApiKeySecretName"] ?? "openai-api-key";
+            var client = new SecretClient(new Uri($"https://{vaultName}.vault.azure.net/"), new DefaultAzureCredential());
+
+            try
+            {
+                var secret = client.GetSecret(secretName);
+                return secret.Value.Value;
+            }
+            catch (RequestFailedException ex)
+            {
+                throw new InvalidOperationException(
+                    $"Unable to read secret '{secretName}' from Key Vault '{vaultName}' (HTTP {ex.Status}, {ex.ErrorCode}).", ex);
+            }
+        }
+
         public static async Task<int> Main(string[] args)
         {
+#if DEBUG
+            Environment.SetEnvironmentVariable("SHARPSHIFT_LICENSE_PUBLIC_KEY_PATH", "C:\\secure\\license-public-key.pem");
+            Environment.SetEnvironmentVariable("SHARPSHIFT_LICENSE_SIGNING_KEY_PATH", "c:/secure/issuer-private.pem");
+            Environment.SetEnvironmentVariable("SHARPSHIFT_LICENSE_STATUS_FILE", "C:\\secure\\status.json");
+            Environment.SetEnvironmentVariable("SHARPSHIFT_LICENSE_REDIS_CONNECTION", "127.0.0.1:6379");
+            Environment.SetEnvironmentVariable("KEY_VAULT_NAME", "sharpshift-kv");
+            Environment.SetEnvironmentVariable("PUBLIC_KEY_NAME", "public-key-pem");
+            Environment.SetEnvironmentVariable("PRIVATE_KEY_NAME", "private-key-pem");
+#endif
+
             var services = new ServiceCollection();
             services.AddLogging(builder =>
             {
@@ -36,6 +89,12 @@ namespace SharpShift
                 });
             });
             services.AddSingleton<ISolutionDiscoverer, SolutionDiscoverer>();
+            services.AddSingleton<IChatCompletionService>(sp =>
+                new OpenAIChatCompletionService(
+                    modelId: _configuration["OpenAI:ModelId"] ?? "gpt-4o",
+                    apiKey: GetOpenAIApiKeyFromKeyVault(),
+                    loggerFactory: sp.GetService<ILoggerFactory>()));
+
             using var licenseAuthorizationClient = await CreateLicenseAuthorizationClientAsync();
             if (licenseAuthorizationClient is not null)
                 services.AddSingleton<ILicenseAuthorizationClient>(licenseAuthorizationClient);
@@ -66,7 +125,7 @@ namespace SharpShift
                     "analyze" => await RunAnalysis(args, defaultInventoryFilename, defaultAnalysisFilename, logger),
                     "report" => await GenerateReport(args, defaultInventoryFilename, defaultAnalysisFilename, defaultReportBaseFilename, logger),
                     "runall" => await RunAll(args, defaultInventoryFilename, defaultAnalysisFilename, defaultReportBaseFilename, logger, provider, loggerFactory),
-                    "assess-code" => await AssessCode(args, defaultInventoryFilename, defaultAssessmentFilename, logger),
+                    "assess-code" => await AssessCode(args, provider, defaultInventoryFilename, defaultAssessmentFilename, logger),
                     _ => throw new InvalidOperationException($"Invalid command. '{args[0]}' is not a valid subcommand.")
                 };
 
@@ -357,10 +416,15 @@ namespace SharpShift
 
         public static async Task<int> AssessCode(
             string[] args,
+            IServiceProvider provider,
             string defaultInventoryFilename,
             string defaultAssessmentFilename,
             ILogger logger)
         {
+            int resultCode = 0;
+            var findings = new ConcurrentBag<AssessmentFinding>();
+            var path = args[1];
+
             // Validate inventory filename
             var inventoryFileName = Path.GetFileName(defaultInventoryFilename);
             if (inventoryFileName != "inventory.json")
@@ -376,18 +440,65 @@ namespace SharpShift
             }
 
             // Read inventory file
-            var inventoryContent = File.ReadAllText(defaultInventoryFilename);
+            var inventoryContent = File.ReadAllText(Path.Combine(path, defaultInventoryFilename));
 
             // Deserialize using InventoryOutputReader
-            var resolver = new DefaultJsonTypeInfoResolver();
-            var options = new JsonSerializerOptions
-            {
-                WriteIndented = true,
-                TypeInfoResolver = resolver
-            };
-            var _ = InventoryOutputReader.Deserialize(inventoryContent, options);
+            var solutions = InventoryOutputReader.Deserialize(inventoryContent, _jsonOptions);
 
-            return 0;
+            // Instantiate the Semantic Kernel
+            var kernel = new Kernel(provider);
+
+            foreach (var solution in solutions)
+            {
+                logger.LogInformation("Assessing solution: {SolutionPath}", solution.SolutionName);
+                foreach (var project in solution.Projects)
+                {
+                    logger.LogInformation("Assessing project: {ProjectPath}", project.ProjectPath);
+                    // Perform assessment logic here
+                    var projectType = Path.GetExtension(project.ProjectPath).ToLowerInvariant();
+                    var projectDirectory = File.Exists(project.ProjectPath)
+                        ? Path.GetDirectoryName(Path.GetFullPath(project.ProjectPath))!
+                        : project.ProjectPath;
+                    try
+                    {
+                        var assessor = CodeAssessor.SelectAssessor(projectType);
+                        var sourceExtensions = CodeAssessor.GetSourceExtensions(projectType);
+                        var sourceFiles = Directory.EnumerateFiles(projectDirectory, "*.*", SearchOption.AllDirectories)
+                            .Where(f => sourceExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()))
+                            .ToList();
+                        logger.LogInformation("Found {FileCount} source files in project: {ProjectPath}", sourceFiles.Count(), project.ProjectPath);
+
+                        var options = new ParallelOptions { MaxDegreeOfParallelism = 4 };   // keep low for OpenAI rate limits
+
+                        await Parallel.ForEachAsync(sourceFiles, options, async (sourceFile, ct) =>
+                        {
+                            try
+                            {
+                                logger.LogInformation("Assessing source file: {SourceFilePath}", sourceFile);
+                                foreach (var finding in await assessor(kernel, sourceFile))
+                                    findings.Add(finding);
+                            }
+                            catch (Exception ex)
+                            {
+                                logger.LogError(ex, "Error assessing source file: {SourceFilePath}, {Message}", sourceFile, ex.Message);
+                                Interlocked.CompareExchange(ref resultCode, 1, 0);   // don't overwrite a code 2
+                            }
+                        });
+
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(ex, "Error determining assessor for project type: {ProjectType}, {Message}", projectType, ex.Message);
+                        Interlocked.Exchange(ref resultCode, 2);
+                    }
+                    // For example, check for specific dependencies, configurations, etc.
+                }
+            }
+
+            var json = JsonSerializer.Serialize(findings, _jsonOptions);
+            File.WriteAllText(defaultAssessmentFilename, json);
+            LogMessages.WritingInventory(logger ?? throw new ArgumentNullException(nameof(logger)), defaultAssessmentFilename);
+            return resultCode;
         }
 
         private static async Task<LicenseAuthorizationClient?> CreateLicenseAuthorizationClientAsync()

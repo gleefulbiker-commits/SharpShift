@@ -51,9 +51,9 @@ public class MainAssessCodeTests
         var body = ReadMainBody();
 
         Assert.That(
-            Regex.IsMatch(body, @"""assess-code""\s*=>\s*await\s+AssessCode\s*\(\s*args\s*,\s*defaultInventoryFilename\s*,\s*defaultAssessmentFilename\s*,\s*logger\s*\)"),
+            Regex.IsMatch(body, @"""assess-code""\s*=>\s*await\s+AssessCode\s*\(\s*args\s*,\s*provider\s*,\s*defaultInventoryFilename\s*,\s*defaultAssessmentFilename\s*,\s*logger\s*\)"),
             Is.True,
-            "Main's switch expression should contain: \"assess-code\" => await AssessCode(args, defaultInventoryFilename, defaultAssessmentFilename, logger)");
+            "Main's switch expression should contain: \"assess-code\" => await AssessCode(args, provider, defaultInventoryFilename, defaultAssessmentFilename, logger)");
     }
 
     [Test]

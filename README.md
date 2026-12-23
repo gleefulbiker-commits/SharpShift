@@ -23,6 +23,12 @@ How to run
 - `dotnet test src/SharpShift.slnx`
 - Run `dotnet run --project src/SharpShift -- scan <rootPath> [options]` to create an inventory. Scan requires a valid online license configuration; see Licensing below.
 
+## Semantic code assessment
+
+`CodeAssessorRules.AssessForWebHttpRequestAsync` accepts a file path and a Semantic Kernel configured with an `IChatCompletionService`. It asks the model to identify use of WebHttpRequest and related HTTP request APIs and returns an AR001 finding for a matching file. This is model-based classification, not a vector index or a compiler-backed analysis; results may be inaccurate and the entire file must fit within the model's context limit. Invalid model responses and provider errors are reported as errors. The rule is not connected to the `assess-code` command.
+
+The entire file is sent to the configured model service. Use only a provider authorized to receive the source code, and review its data-handling policies before invoking the rule.
+
 ## Licensing
 
 Inventory scans fail closed: without a valid license, active signed status, and a fresh server-issued token, discovery does not start. Offline scans are not supported. License failures return exit code `4`; invalid paths/options return `2`; unexpected scan failures return `3`.
