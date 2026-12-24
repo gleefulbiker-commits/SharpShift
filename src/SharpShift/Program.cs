@@ -39,7 +39,20 @@ namespace SharpShift
 
         private static readonly IConfigurationRoot _configuration = new ConfigurationBuilder()
             .AddJsonFile("appsettings.json", optional: true)
+            .AddEnvironmentVariables()
             .Build();
+
+        private static bool IsLicensingEnabled()
+        {
+            var configuredValue = _configuration["Licensing:Enabled"];
+            if (string.IsNullOrWhiteSpace(configuredValue))
+                return true;
+
+            if (!bool.TryParse(configuredValue, out var enabled))
+                throw new InvalidOperationException("Licensing:Enabled must be configured as true or false.");
+
+            return enabled;
+        }
 
         private static string GetOpenAIApiKeyFromKeyVault()
         {
@@ -78,6 +91,8 @@ namespace SharpShift
             Environment.SetEnvironmentVariable("PRIVATE_KEY_NAME", "private-key-pem");
 #endif
 
+            var command = args.FirstOrDefault()?.ToLowerInvariant();
+            var licensingEnabled = IsLicensingEnabled();
             var services = new ServiceCollection();
             services.AddLogging(builder =>
             {
@@ -95,7 +110,10 @@ namespace SharpShift
                     apiKey: GetOpenAIApiKeyFromKeyVault(),
                     loggerFactory: sp.GetService<ILoggerFactory>()));
 
-            using var licenseAuthorizationClient = await CreateLicenseAuthorizationClientAsync();
+            var shouldInitializeLicensing = licensingEnabled && command is "scan" or "runall";
+            using var licenseAuthorizationClient = shouldInitializeLicensing
+                ? await CreateLicenseAuthorizationClientAsync()
+                : null;
             if (licenseAuthorizationClient is not null)
                 services.AddSingleton<ILicenseAuthorizationClient>(licenseAuthorizationClient);
 
@@ -117,8 +135,6 @@ namespace SharpShift
                 var defaultAssessmentFilename = _configuration["AnalysisAssessmentFilename"] ?? "assessment-findings.json";
                 var defaultReportBaseFilename = _configuration["ReportBaseFilename"] ?? "reports";
                 Environment.SetEnvironmentVariable("GITHUB_ACCOUNTS", _configuration["GitHubAccounts"] ?? "alemnor");
-                var command = args[0].ToLowerInvariant();
-
                 var result = command switch
                 {
                     "scan" => await RunScan(args, defaultInventoryFilename, defaultAnalysisFilename, logger, provider, loggerFactory),
@@ -323,7 +339,8 @@ namespace SharpShift
                 output,
                 sol,
                 clean,
-                licenseAuthorizationClient);
+                licenseAuthorizationClient,
+                IsLicensingEnabled());
         }
 
         public static async Task<int> AnalyzeEstate(
@@ -496,7 +513,7 @@ namespace SharpShift
             }
 
             var json = JsonSerializer.Serialize(findings, _jsonOptions);
-            File.WriteAllText(defaultAssessmentFilename, json);
+            File.WriteAllText(Path.Combine(path, defaultAssessmentFilename), json);
             LogMessages.WritingInventory(logger ?? throw new ArgumentNullException(nameof(logger)), defaultAssessmentFilename);
             return resultCode;
         }

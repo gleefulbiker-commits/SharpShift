@@ -5,16 +5,23 @@ namespace SharpShift.Inventory.Tests;
 
 internal sealed class TestLicenseAuthorizationClient : ILicenseAuthorizationClient
 {
-    public Task<AuthorizedRun> AuthorizeRunAsync(DateTimeOffset now, CancellationToken cancellationToken = default) =>
-        Task.FromResult(new AuthorizedRun(
+    public int AuthorizationCallCount { get; private set; }
+    public int SigningCallCount { get; private set; }
+
+    public Task<AuthorizedRun> AuthorizeRunAsync(DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        AuthorizationCallCount++;
+        return Task.FromResult(new AuthorizedRun(
             new LicenseDocument { LicenseId = "test-license", CustomerId = "test-customer" },
             new RunToken { LicenseId = "test-license", RunNonce = "test-nonce" }));
+    }
 
     public Task<SignedOutputReceipt> SignOutputAsync(
         AuthorizedRun run,
         ReadOnlyMemory<byte> inventoryBytes,
         CancellationToken cancellationToken = default)
     {
+        SigningCallCount++;
         var receipt = new SignedOutputReceipt
         {
             LicenseId = run.License.LicenseId,

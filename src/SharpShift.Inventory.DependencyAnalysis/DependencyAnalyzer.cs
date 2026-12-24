@@ -15,15 +15,20 @@ namespace SharpShift.Inventory.DependencyAnalysis
     /// </summary>
     public static class DependencyAnalyzer
     {
-        public static async Task<ProjectAnalysisResult> AnalyzeAsync(ILogger logger, ProjectInventory project, ProjectAnalysisResult result)
+        public static async Task<ProjectAnalysisResult> AnalyzeAsync(ILogger logger, ProjectInventory project)
         {
             ArgumentNullException.ThrowIfNull(logger, nameof(logger));
             ArgumentNullException.ThrowIfNull(project, nameof(project));
-            ArgumentNullException.ThrowIfNull(result, nameof(result));
 
             if (string.IsNullOrWhiteSpace(project.ProjectPath) ||
                 !File.Exists(project.ProjectPath))
                 throw new ArgumentException("Invalid project path.", nameof(project));
+
+            var result = new ProjectAnalysisResult
+            {
+                Dependencies = new Dictionary<string, DependencySummary>(),
+                RiskFindings = new List<RiskFinding>()
+            };
 
             try
             {

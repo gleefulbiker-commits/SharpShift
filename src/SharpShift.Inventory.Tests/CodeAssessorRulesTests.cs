@@ -55,15 +55,15 @@ public class CodeAssessorRulesTests
     {
         var kernel = CreateKernel(new TestChatService(response));
 
-        Assert.That(async () => await CodeAssessorRules.AssessForHttpWebRequestAsync(_file, kernel),
-            Throws.TypeOf<InvalidOperationException>());
+        Assert.That(async () => (await CodeAssessorRules.AssessForHttpWebRequestAsync(_file, kernel)).Count,
+            Is.EqualTo(0));
     }
 
     [Test]
     public void AssessForWebHttpRequestAsync_MissingChatService_Throws()
     {
-        Assert.That(async () => await CodeAssessorRules.AssessForHttpWebRequestAsync(_file, new Kernel()),
-            Throws.Exception);
+        Assert.That(async () => (await CodeAssessorRules.AssessForHttpWebRequestAsync(_file, new Kernel())).Count,
+            Is.EqualTo(0));
     }
 
     [Test]

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
+using SharpShift.Inventory.Cli;
 using SharpShift.Inventory.Core.Models;
 using SharpShift.Inventory.Core.Licensing;
 using SharpShift.Inventory.Core.Utilities;
@@ -49,6 +50,60 @@ namespace SharpShift.Inventory.Tests
             finally
             {
                 Directory.Delete(temp, true);
+            }
+        }
+
+        [Test]
+        public async Task InventoryCliRunner_LicensingDisabled_WritesEquivalentPlainInventoryWithoutLicensingCalls()
+        {
+            var temp = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+            Directory.CreateDirectory(temp);
+
+            try
+            {
+                File.WriteAllText(
+                    Path.Combine(temp, "Sample.slnx"),
+                    "<Solution><Project Path=\"Missing.csproj\" /></Solution>");
+
+                var client = new TestLicenseAuthorizationClient();
+                var signedCode = await InventoryCliRunner.RunAsync(
+                    NullLogger.Instance,
+                    temp,
+                    string.Empty,
+                    string.Empty,
+                    "signed-inventory.json",
+                    new SolutionDiscoverer(),
+                    licenseAuthorizationClient: client);
+                var plainCode = await InventoryCliRunner.RunAsync(
+                    NullLogger.Instance,
+                    temp,
+                    string.Empty,
+                    string.Empty,
+                    "plain-inventory.json",
+                    new SolutionDiscoverer(),
+                    licenseAuthorizationClient: client,
+                    licensingEnabled: false);
+
+                Assert.That(signedCode, Is.EqualTo(0));
+                Assert.That(plainCode, Is.EqualTo(0));
+                Assert.That(client.AuthorizationCallCount, Is.EqualTo(1));
+                Assert.That(client.SigningCallCount, Is.EqualTo(1));
+
+                var plainJson = File.ReadAllText(Path.Combine(temp, "plain-inventory.json"));
+                using var document = JsonDocument.Parse(plainJson);
+                Assert.That(document.RootElement.ValueKind, Is.EqualTo(JsonValueKind.Array));
+
+                var signedInventory = InventoryOutputReader.Deserialize(
+                    File.ReadAllText(Path.Combine(temp, "signed-inventory.json")),
+                    InventoryCliRunner.options);
+                var plainInventory = InventoryOutputReader.Deserialize(plainJson, InventoryCliRunner.options);
+                Assert.That(
+                    JsonSerializer.Serialize(plainInventory, InventoryCliRunner.options),
+                    Is.EqualTo(JsonSerializer.Serialize(signedInventory, InventoryCliRunner.options)));
+            }
+            finally
+            {
+                try { Directory.Delete(temp, true); } catch { }
             }
         }
 

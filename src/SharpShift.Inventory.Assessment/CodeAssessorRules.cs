@@ -31,6 +31,13 @@ namespace SharpShift.Inventory.Assessment
             return keyValue!;
         }
 
+        private static bool IsHttpWebRequestUsed(string content)
+        {
+            var pattern = @"\b(HttpWebRequest|WebRequest)\b";
+            var regex = new Regex(pattern, RegexOptions.IgnoreCase);
+            return regex.IsMatch(content);
+        }
+
         public static async Task<List<AssessmentFinding>> AssessForHttpWebRequestAsync(
             string fileToAssess,
             Kernel kernel,
@@ -40,6 +47,12 @@ namespace SharpShift.Inventory.Assessment
             ArgumentNullException.ThrowIfNull(kernel);
 
             var content = await File.ReadAllTextAsync(fileToAssess, cancellationToken);
+
+            if(!IsHttpWebRequestUsed(content))
+            {
+                return [];
+            }
+
             var chat = kernel.GetRequiredService<IChatCompletionService>();
             var history = new ChatHistory();
             history.AddSystemMessage("""

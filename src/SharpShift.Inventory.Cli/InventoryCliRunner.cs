@@ -33,7 +33,8 @@ namespace SharpShift.Inventory.Cli
             string outputFile,
             ISolutionDiscoverer? solutionDiscoverer = null,
             bool clean = false,
-            ILicenseAuthorizationClient? licenseAuthorizationClient = null)
+            ILicenseAuthorizationClient? licenseAuthorizationClient = null,
+            bool licensingEnabled = true)
         {
             ArgumentNullException.ThrowIfNull(logger, nameof(logger));
 
@@ -60,21 +61,24 @@ namespace SharpShift.Inventory.Cli
                     throw new ArgumentNullException(nameof(solutionDiscoverer), "Solution discoverer is required.");
                 }
 
-                if (licenseAuthorizationClient is null)
+                if (licensingEnabled && licenseAuthorizationClient is null)
                 {
                     logger.LogError("Licensing is not configured. Inventory generation is blocked.");
                     return 4;
                 }
 
-                AuthorizedRun authorizedRun;
-                try
+                AuthorizedRun? authorizedRun = null;
+                if (licensingEnabled)
                 {
-                    authorizedRun = await licenseAuthorizationClient.AuthorizeRunAsync(DateTimeOffset.UtcNow);
-                }
-                catch (LicenseAuthorizationException ex)
-                {
-                    logger.LogError(ex, "License authorization failed. Inventory generation is blocked.");
-                    return 4;
+                    try
+                    {
+                        authorizedRun = await licenseAuthorizationClient!.AuthorizeRunAsync(DateTimeOffset.UtcNow);
+                    }
+                    catch (LicenseAuthorizationException ex)
+                    {
+                        logger.LogError(ex, "License authorization failed. Inventory generation is blocked.");
+                        return 4;
+                    }
                 }
 
                 var discoveryEntries = (await solutionDiscoverer.DiscoverSolutionsAsync(rootPath, gitUrlsPath, tfvcUrlsPath)).ToList();
@@ -122,24 +126,33 @@ namespace SharpShift.Inventory.Cli
                 }
 
                 var inventoryBytes = JsonSerializer.SerializeToUtf8Bytes(allSolutions, options);
-                SignedOutputReceipt receipt;
-                try
+                string json;
+                if (licensingEnabled)
                 {
-                    receipt = await licenseAuthorizationClient.SignOutputAsync(authorizedRun, inventoryBytes);
+                    SignedOutputReceipt receipt;
+                    try
+                    {
+                        receipt = await licenseAuthorizationClient!.SignOutputAsync(authorizedRun!, inventoryBytes);
+                    }
+                    catch (LicenseAuthorizationException ex)
+                    {
+                        logger!.LogError(ex, "Inventory output signing failed. No output file was written.");
+                        return 4;
+                    }
+
+                    var signedInventory = new SignedInventoryDocument(
+                        authorizedRun!.License.CustomerId,
+                        authorizedRun.License.LicenseId,
+                        authorizedRun.Token.RunNonce,
+                        allSolutions,
+                        receipt);
+                    json = JsonSerializer.Serialize(signedInventory, options);
                 }
-                catch (LicenseAuthorizationException ex)
+                else
                 {
-                    logger!.LogError(ex, "Inventory output signing failed. No output file was written.");
-                    return 4;
+                    json = JsonSerializer.Serialize(allSolutions, options);
                 }
 
-                var signedInventory = new SignedInventoryDocument(
-                    authorizedRun.License.CustomerId,
-                    authorizedRun.License.LicenseId,
-                    authorizedRun.Token.RunNonce,
-                    allSolutions,
-                    receipt);
-                var json = JsonSerializer.Serialize(signedInventory, options);
                 File.WriteAllText(fullPath, json);
                 LogMessages.WritingInventory(logger ?? throw new ArgumentNullException(nameof(logger)), fullPath);
                 return 0;
@@ -396,4 +409,3 @@ namespace SharpShift.Inventory.Cli
         private static partial System.Text.RegularExpressions.Regex NetStandardRegex();
     }
 }
-

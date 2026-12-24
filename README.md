@@ -66,10 +66,13 @@ The inventory file is now an object containing `CustomerId`, `LicenseId`, `RunNo
 
 Set these environment variables for the CLI:
 
+- `Licensing__Enabled`: set to `false` to run the CLI without license validation or output signing. The setting defaults to `true`; the equivalent `appsettings.json` key is `Licensing:Enabled`.
 - `SHARPSHIFT_LICENSE_FILE`: path to the customer license JSON.
 - `SHARPSHIFT_LICENSE_STATUS_PRIMARY_URL`: HTTPS base URL for the primary CDN status origin.
 - `SHARPSHIFT_LICENSE_STATUS_SECONDARY_URL`: HTTPS base URL for the secondary CDN status origin.
 - `SHARPSHIFT_LICENSE_VERIFICATION_URL`: HTTPS base URL for the verification service.
+
+When licensing is disabled, SharpShift does not read a license file, contact status or verification endpoints, authorize a run token, or sign inventory output. Scan results are written as the legacy plain inventory array instead of a `SignedInventoryDocument`. Analysis, reporting, and assessment continue to consume the same inventory data in either format. Disabled mode produces no licensing-backed authentication for the output and should only be used where that control is intentionally not required.
 
 The client applies a three-second timeout to each request. URLs may use HTTP only for loopback development endpoints. The public verification key is not configurable at runtime; it is embedded in the binary.
 
