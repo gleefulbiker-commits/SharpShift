@@ -34,7 +34,7 @@ internal sealed class PdfReportWriter : IReportWriter
 
         QuestPDF.Settings.License = LicenseType.Evaluation;
 
-        BuildCombinedPdf(data, options, cancellationToken);
+        BuildCombinedPdf(data, options, cancellationToken: cancellationToken);
 
         return Task.FromResult<IReadOnlyList<string>>([outputPath]);
     }
@@ -51,14 +51,14 @@ internal sealed class PdfReportWriter : IReportWriter
             var safeName = ReportDataUtils.MakeSafeFileName(solution.SolutionName);
             var outputPath = Path.Combine(options.OutputDirectory, $"{options.BaseFileName}.{safeName}.pdf");
             var solutionData = new ReportData { Solutions = [solution], Analysis = data.Analysis };
-            BuildCombinedPdf(solutionData, options, cancellationToken, outputPath, true);
+            BuildCombinedPdf(solutionData, options, destination: outputPath, perSolution: true, cancellationToken: cancellationToken);
             files.Add(outputPath);
         }
 
         return Task.FromResult<IReadOnlyList<string>>(files);
     }
 
-    private static void BuildCombinedPdf(ReportData data, ReportOptions options, CancellationToken cancellationToken = default, string? destination = null, bool perSolution = false)
+    private static void BuildCombinedPdf(ReportData data, ReportOptions options, string? destination = null, bool perSolution = false, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var outputPath = destination ?? Path.Combine(options.OutputDirectory, $"{options.BaseFileName}.pdf");
@@ -148,140 +148,7 @@ internal sealed class PdfReportWriter : IReportWriter
                 .Column(column =>
                 {
                     column.Item().PaddingTop(16).Text("KPI Cards").SemiBold().FontSize(16);
-
-                    column.Item().PaddingTop(16).Table(table =>
-                    {
-                        table.ColumnsDefinition(columns =>
-                        {
-                            columns.RelativeColumn(3); // Metric
-                            columns.RelativeColumn(2); // Value
-                        });
-
-                        table.Header(header =>
-                        {
-                            header.Cell()
-                                .Border(1)
-                                .BorderColor(Color.FromHex(BlackColorHex))
-                                .PaddingLeft(4)
-                                .Text("Metric")
-                                .Bold()
-                                .BackgroundColor(Color.FromHex(LightGrayColorHex));
-                            header.Cell()
-                                .Border(1)
-                                .BorderColor(Color.FromHex(BlackColorHex))
-                                .PaddingLeft(4)
-                                .Text("Value")
-                                .Bold()
-                                .BackgroundColor(Color.FromHex(LightGrayColorHex));
-                        });
-
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text("Solutions");
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text(data.Solutions.Count.ToString());
-
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text("Projects");
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text(projects.Count.ToString());
-
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text("Risk Findings");
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text(data.Analysis is null ? "Unavailable" : data.Analysis.RiskFindings.Count.ToString());
-
-
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text("Vulnerable Packages");
-                        var (critical, high, medium, low) = dashboard.Vulnerabilities;
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text(data.Analysis is null ? "Unavailable" : (critical + high + medium + low).ToString());
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(16)
-                            .Text($"Critical");
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text(data.Analysis is null ? "Unavailable" : critical.ToString());
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(16)
-                            .Text($"High");
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text(data.Analysis is null ? "Unavailable" : high.ToString());
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(16)
-                            .Text($"Medium");
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text(data.Analysis is null ? "Unavailable" : medium.ToString());
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(16)
-                            .Text($"Low");
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text(data.Analysis is null ? "Unavailable" : low.ToString());
-
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .Text("Legacy Framework Projects");
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text(dashboard.LegacyProjectFiles.ToString());
-
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text("Solutions Not In Version Control");
-                        table.Cell()
-                            .Border(1)
-                            .BorderColor(Color.FromHex(BlackColorHex))
-                            .PaddingLeft(4)
-                            .Text(data.Solutions.Count(s => string.IsNullOrWhiteSpace(s.RepositoryUrl)).ToString());
-                    });
+                    CreateExecutiveDashboardTable(column, data, projects, dashboard);
 
                     column.Item().PaddingTop(16).Text(perSolution
                         ? "Note: Analysis findings and dependency metrics are aggregated at estate level and may include findings outside this solution; project and solution metrics are scoped to this solution."
@@ -302,19 +169,6 @@ internal sealed class PdfReportWriter : IReportWriter
                             .Text($"Weighted Risk Score: {dashboard.WeightedRiskScore} (Weighted total is {ReportDataUtils.ComputeWeightedTotal(dashboard.Vulnerabilities)} across {ReportDataUtils.ComputeTotalFindings(dashboard.Vulnerabilities)} findings)");
                     }
 
-
-
-                    //column.Item().PaddingTop(12).Text($"Overall Risk: {dashboard.OverallRisk}").SemiBold().FontSize(18);
-                    //column.Item().PaddingLeft(8).Text($"- Weighted Risk Score: {dashboard.WeightedRiskScore} (Weighted total is {ReportDataUtils.ComputeWeightedTotal(dashboard.Vulnerabilities)} across {ReportDataUtils.ComputeTotalFindings(dashboard.Vulnerabilities)} findings)");
-                    //column.Item().PaddingLeft(8).Text($"- Critical Vulnerabilities: {dashboard.Vulnerabilities.Critical}");
-                    //column.Item().PaddingLeft(8).Text($"- High Vulnerabilities: {dashboard.Vulnerabilities.High}");
-                    //column.Item().PaddingLeft(8).Text($"- Medium Vulnerabilities: {dashboard.Vulnerabilities.Medium}");
-                    //column.Item().PaddingLeft(8).Text($"- Low Vulnerabilities: {dashboard.Vulnerabilities.Low}");
-                    //column.Item().PaddingLeft(8).Text($"- Deprecated Packages: {dashboard.DeprecatedPackageFindings}");
-                    //column.Item().PaddingLeft(8).Text($"- Out-of-Support Frameworks: {dashboard.OutOfSupportFrameworkProjects.Count()} projects");
-                    //column.Item().PaddingLeft(8).Text($"- Legacy Project Files: {dashboard.LegacyProjectFiles} projects");
-                    //column.Item().PaddingLeft(8).Text($"- Solutions Not In Version Control: {data.Solutions.Count(s => string.IsNullOrWhiteSpace(s.RepositoryUrl))}");
-                    //column.Item().PaddingTop(16).Text("Recommended Priorities").SemiBold().FontSize(16);
                     AddModernizationScorecardSection(column, scorecard, data.Analysis is not null);
                 });
 
@@ -327,6 +181,148 @@ internal sealed class PdfReportWriter : IReportWriter
                 });
         });
 
+    }
+
+    private static void CreateExecutiveDashboardTable(
+        ColumnDescriptor column,
+        ReportData data,
+        List<ProjectInventory> projects,
+        ReportDataUtils.ExecutiveRiskAssessmentData dashboard)
+    {
+        // Implementation for creating the executive dashboard table
+        column.Item().PaddingTop(16).Table(table =>
+        {
+            table.ColumnsDefinition(columns =>
+            {
+                columns.RelativeColumn(3); // Metric
+                columns.RelativeColumn(2); // Value
+            });
+
+            table.Header(header =>
+            {
+                header.Cell()
+                    .Border(1)
+                    .BorderColor(Color.FromHex(BlackColorHex))
+                    .PaddingLeft(4)
+                    .Text("Metric")
+                    .Bold()
+                    .BackgroundColor(Color.FromHex(LightGrayColorHex));
+                header.Cell()
+                    .Border(1)
+                    .BorderColor(Color.FromHex(BlackColorHex))
+                    .PaddingLeft(4)
+                    .Text("Value")
+                    .Bold()
+                    .BackgroundColor(Color.FromHex(LightGrayColorHex));
+            });
+
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text("Solutions");
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text(data.Solutions.Count.ToString());
+
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text("Projects");
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text(projects.Count.ToString());
+
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text("Risk Findings");
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text(data.Analysis is null ? "Unavailable" : data.Analysis.RiskFindings.Count.ToString());
+
+
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text("Vulnerable Packages");
+            var (critical, high, medium, low) = dashboard.Vulnerabilities;
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text(data.Analysis is null ? "Unavailable" : (critical + high + medium + low).ToString());
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(16)
+                .Text($"Critical");
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text(data.Analysis is null ? "Unavailable" : critical.ToString());
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(16)
+                .Text($"High");
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text(data.Analysis is null ? "Unavailable" : high.ToString());
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(16)
+                .Text($"Medium");
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text(data.Analysis is null ? "Unavailable" : medium.ToString());
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(16)
+                .Text($"Low");
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text(data.Analysis is null ? "Unavailable" : low.ToString());
+
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .Text("Legacy Framework Projects");
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text(dashboard.LegacyProjectFiles.ToString());
+
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text("Solutions Not In Version Control");
+            table.Cell()
+                .Border(1)
+                .BorderColor(Color.FromHex(BlackColorHex))
+                .PaddingLeft(4)
+                .Text(data.Solutions.Count(s => string.IsNullOrWhiteSpace(s.RepositoryUrl)).ToString());
+        });
     }
 
     private static void AddModernizationScorecardSection(ColumnDescriptor column, ReportDataUtils.ModernizationScorecardData scorecard, bool hasAnalysis)
@@ -400,11 +396,6 @@ internal sealed class PdfReportWriter : IReportWriter
                     });
             }
         });
-    }
-
-    private static void AddActionPlan(ColumnDescriptor column, ProjectAnalysisResult analysis, IEnumerable<SolutionInventory> solutions, List<ProjectInventory> projects)
-    {
-
     }
 
     private static void BuildRecommendedPriorities(IDocumentContainer container, ProjectAnalysisResult? analysis, IEnumerable<SolutionInventory> solutions, List<ProjectInventory> projects)
@@ -1117,7 +1108,7 @@ internal sealed class PdfReportWriter : IReportWriter
     private static void AddBarChart(
     ColumnDescriptor column,
     string title,
-    IReadOnlyList<(string Label, int Count)> items,
+    List<(string Label, int Count)> items,
     string colorHex)
     {
         column.Item().Column(chart =>
@@ -1175,7 +1166,7 @@ internal sealed class PdfReportWriter : IReportWriter
     private static void AddPieChart(
     ColumnDescriptor column,
     string title,
-    IReadOnlyList<(string Label, int Count)> items)
+    List<(string Label, int Count)> items)
     {
         if (items.Any(item => item.Count < 0))
             throw new ArgumentOutOfRangeException(nameof(items), "Counts cannot be negative.");
@@ -1236,7 +1227,7 @@ internal sealed class PdfReportWriter : IReportWriter
     }
 
     private static string BuildPieChartSvg(
-        IReadOnlyList<(string Label, int Count)> items,
+        List<(string Label, int Count)> items,
         string[] colors,
         long total)
     {
