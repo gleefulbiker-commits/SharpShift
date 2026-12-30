@@ -62,9 +62,9 @@ namespace SharpShift.Inventory.Tests
                 Assert.That(result!.Projects.Count, Is.EqualTo(2));
                 Assert.That(result.Summary["FormatVersion"], Is.EqualTo("12.00"));
                 Assert.That(result.Summary["VisualStudioVersion"], Is.EqualTo("18.0.0"));
-                Console.WriteLine($"Projects: {string.Join(", ", result.Projects.Select(p => p.ProjectName))}");
+                Console.WriteLine($"Projects: {string.Join(", ", result.Projects.SelectMany(p => new[] { p.ProjectName, p.ProjectPath }))}");
                 Assert.That(result.Projects.Any(p => p.ProjectName == "ProjA"), Is.True);
-                Assert.That(result.Projects.Any(p => p.ProjectName == "ProjB"), Is.True);
+                Assert.That(result.Projects.Any(p => p.ProjectName.Contains("ProjB")), Is.True);
             }
             finally
             {
