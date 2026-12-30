@@ -1,6 +1,10 @@
+using Azure.Identity;
+using Azure.Security.KeyVault.Secrets;
+using SharpShift.Inventory.Core.Models;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace SharpShift.Inventory.Core.Licensing;
 
@@ -143,8 +147,11 @@ public static class LicenseSignature
         value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
 }
 
-public sealed class LicenseVerifier(ECDsa publicKey) : IDisposable
+public sealed partial class LicenseVerifier(ECDsa publicKey) : IDisposable
 {
+    [GeneratedRegex(@"\A[a-zA-Z0-9][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]\z")]
+    public static partial Regex VaultNameRegex();
+
     private readonly ECDsa _publicKey = publicKey ?? throw new ArgumentNullException(nameof(publicKey));
 
     public bool VerifyLicenseSignature(LicenseDocument license) =>
@@ -165,21 +172,41 @@ public sealed class LicenseVerifier(ECDsa publicKey) : IDisposable
             ?? throw new InvalidOperationException("The embedded licensing public key resource is missing.");
         using var reader = new StreamReader(stream);
         var pem = await reader.ReadToEndAsync();
-        return pem.StartsWith("-----BEGIN PUBLIC KEY-----", StringComparison.Ordinal)
-            ? await LoadPublicKeyAsync(pem)
-            : null;
+        var key = ECDsa.Create();
+        try
+        {
+            key.ImportFromPem(pem);
+            if (key.KeySize != 256)
+                throw new CryptographicException("The licensing public key must use ECDSA P-256.");
+            return key;
+        }
+        catch
+        {
+            key.Dispose();
+            throw;
+        }
     }
 
-    public static async Task<ECDsa> LoadPublicKeyAsync(string subjectPublicKeyInfoPem)
+    public static async Task<ECDsa> LoadKvKeyAsync(string keyName)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(subjectPublicKeyInfoPem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(keyName);
+
+        var vaultName = Environment.GetEnvironmentVariable("KEY_VAULT_NAME") ?? string.Empty;
+        if (!VaultNameRegex().IsMatch(vaultName))
+        {
+            throw new InvalidOperationException("Set KEY_VAULT_NAME to a valid Azure Key Vault name.");
+        }
+
+        var vaultUri = new Uri($"https://{vaultName}.vault.azure.net/");
+        var client = new SecretClient(vaultUri, new DefaultAzureCredential());
+        var keyVaultSecret = await client.GetSecretAsync(keyName);
 
         var key = ECDsa.Create();
         try
         {
-            key.ImportFromPem(subjectPublicKeyInfoPem);
+            key.ImportFromPem(keyVaultSecret.Value.Value);
             if (key.KeySize != 256)
-                throw new CryptographicException("The licensing public key must use ECDSA P-256.");
+                throw new CryptographicException("The licensing key must use ECDSA P-256.");
             return key;
         }
         catch

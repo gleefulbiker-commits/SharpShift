@@ -25,11 +25,11 @@ namespace SharpShift.Inventory.Assessment
         {
             return projectType switch
             {
-                ".csproj" => new[] { ".cs" },
-                ".vbproj" => new[] { ".vb" },
-                ".fsproj" => new[] { ".fs" },
-                ".vcxproj" => new[] { ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hxx", ".inl", ".ixx", ".cppm" },
-                ".sqlproj" => new[] { ".sql" },
+                ".csproj" => [ ".cs" ],
+                ".vbproj" => [ ".vb" ],
+                ".fsproj" => [ ".fs" ],
+                ".vcxproj" => [ ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hxx", ".inl", ".ixx", ".cppm" ],
+                ".sqlproj" => [ ".sql" ],
                 _ => Array.Empty<string>()
             };
         }

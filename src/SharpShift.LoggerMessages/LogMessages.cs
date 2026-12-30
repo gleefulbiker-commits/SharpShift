@@ -41,6 +41,9 @@ namespace SharpShift.LoggerMessages
         [LoggerMessage(EventId = 3001, Level = LogLevel.Information, Message = "Writing analysis results to '{OutputFile}'")]
         public static partial void WritingAnalysisResults(ILogger logger, string outputFile);
 
+        [LoggerMessage(EventId = 3003, Level = LogLevel.Information, Message = "Writing assessment results to '{OutputFile}'")]
+        public static partial void WritingAssessmentResults(ILogger logger, string outputFile);
+
         // Solution analysis messages
         [LoggerMessage(EventId = 1001, Level = LogLevel.Information, Message = "Starting analysis for '{Path}' with output '{OutputFile}'")]
         public static partial void StartingAnalysis(ILogger logger, string path, string outputFile);
@@ -124,6 +127,12 @@ namespace SharpShift.LoggerMessages
         [LoggerMessage(EventId = 2004, Level = LogLevel.Information, Message = "Analyzing project '{ProjectPath}'")]
         public static partial void AnalyzingProject(ILogger logger, string projectPath);
 
+        [LoggerMessage(EventId = 2012, Level = LogLevel.Information, Message = "Found {FileCount} source files in project: {ProjectPath}")]
+        public static partial void FoundSourceFiles(ILogger logger, int fileCount, string projectPath);
+
+        [LoggerMessage(EventId = 2011, Level = LogLevel.Information, Message = "Assessing source file: {SourceFilePath}")]
+        public static partial void AssessingSourceFile(ILogger logger, string sourceFilePath);
+
         //Dependency analysis messages
         [LoggerMessage(EventId = 3002, Level = LogLevel.Information, Message = "Analyzing DEPRECATED dependency '{DependencyName}' with version '{Version}'")]
         public static partial void AnalyzingDependency(ILogger logger, string dependencyName, string version);
@@ -160,5 +169,49 @@ namespace SharpShift.LoggerMessages
 
         [LoggerMessage(EventId = 6006, Level = LogLevel.Error, Message = "LicenseId {LicenseId} outcome: replay-store-unavailable")]
         public static partial void LicenseReplayStoreUnavailable(ILogger logger, string licenseId);
+
+        //Exception messages
+        [LoggerMessage(EventId = 7000, Level = LogLevel.Critical, Message = "Azure authentication failed: {Message}")]
+        public static partial void AzureAuthenticationFailed(ILogger logger, string message);
+
+        [LoggerMessage(EventId = 7001, Level = LogLevel.Critical, Message = "Key Vault request failed (HTTP {Status}, {ErrorCode}): {Message}")]
+        public static partial void KeyVaultRequestFailed(ILogger logger, int status, string errorCode, string message);
+
+        [LoggerMessage(EventId = 7002, Level = LogLevel.Critical, Message = "Failed to analyze project {ProjectPath}. Error: {Message}")]
+        public static partial void ProjectAnalysisFailed(ILogger logger, string projectPath, string message);
+
+        [LoggerMessage(EventId = 7003, Level = LogLevel.Error, Message = "Error assessing source file: {SourceFilePath}, {Message}")]
+        public static partial void ErrorAssessingSourceFile(ILogger logger, string sourceFilePath, string message);
+
+        [LoggerMessage(EventId = 7004, Level = LogLevel.Error, Message = "Error determining assessor for project type: {ProjectType}, {Message}")]
+        public static partial void ErrorDeterminingAssessor(ILogger logger, string projectType, string message);
+
+        // WCF messages
+        [LoggerMessage(EventId = 8000, Level = LogLevel.Warning, Message = "WCF source selection for {ProjectPath}: {Warning}")]
+        public static partial void WcfSourceSelectionWarning(ILogger logger, string projectPath, string warning);
+
+        [LoggerMessage(EventId = 8001, Level = LogLevel.Error, Message = "Error selecting WCF source files for project: {ProjectPath}, {Message}")]
+        public static partial void ErrorSelectingWcfSourceFiles(ILogger logger, string projectPath, string message);
+
+        [LoggerMessage(EventId = 8002, Level = LogLevel.Information, Message = "Assessing for WCF source file: {SourceFilePath}; projects: {Projects}")]
+        public static partial void AssessingWcfSourceFile(ILogger logger, string sourceFilePath, string projects);
+
+        [LoggerMessage(EventId = 8003, Level = LogLevel.Error, Message = "Error assessing WCF source file: {SourceFilePath}, {Message}")]
+        public static partial void ErrorAssessingWcfSourceFile(ILogger logger, string sourceFilePath, string message);
+
+        [LoggerMessage(EventId = 8004, Level = LogLevel.Information, Message = "WCF candidate project: {ProjectPath}; references: {References}; solutions: {Solutions}")]
+        public static partial void WcfCandidateProject(ILogger logger, string projectPath, string references, string solutions);
+
+        [LoggerMessage(EventId = 8005, Level = LogLevel.Error, Message = "Error inspecting project for WCF references: {ProjectPath}, {Message}")]
+        public static partial void ErrorInspectingProjectForWcfReferences(ILogger logger, string projectPath, string message);
+
+        [LoggerMessage(EventId = 8006, Level = LogLevel.Information, Message = "Found {CandidateCount} WCF candidate projects")]
+        public static partial void FoundWcfCandidateProjects(ILogger logger, int candidateCount);
+
+        [LoggerMessage(EventId = 8007, Level = LogLevel.Information, Message = "Assessing solution: {SolutionPath}")]
+        public static partial void AssessingSolution(ILogger logger, string solutionPath);
+
+        [LoggerMessage(EventId = 8008, Level = LogLevel.Information, Message = "Assessing project: {ProjectPath}")]
+        public static partial void AssessingProject(ILogger logger, string projectPath);
     }
 }

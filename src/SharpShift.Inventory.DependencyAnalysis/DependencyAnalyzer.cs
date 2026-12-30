@@ -20,15 +20,21 @@ namespace SharpShift.Inventory.DependencyAnalysis
             ArgumentNullException.ThrowIfNull(logger, nameof(logger));
             ArgumentNullException.ThrowIfNull(project, nameof(project));
 
+            var result = new ProjectAnalysisResult
+            {
+                Dependencies = [],
+                RiskFindings = []
+            };
+
+            if (project.ProjectTypeId.Equals(ProjectInventory.SolutionFolderTypeGuid))
+            {
+                // Skip solution folders
+                return result;
+            }
+
             if (string.IsNullOrWhiteSpace(project.ProjectPath) ||
                 !File.Exists(project.ProjectPath))
                 throw new ArgumentException("Invalid project path.", nameof(project));
-
-            var result = new ProjectAnalysisResult
-            {
-                Dependencies = new Dictionary<string, DependencySummary>(),
-                RiskFindings = new List<RiskFinding>()
-            };
 
             try
             {

@@ -27,7 +27,7 @@ using System.Text.RegularExpressions;
 
 namespace SharpShift
 {
-    public static class Program
+    public static partial class Program
     {
         private static readonly DefaultJsonTypeInfoResolver resolver = new();
 
@@ -58,7 +58,7 @@ namespace SharpShift
         {
             var vaultName = Environment.GetEnvironmentVariable("KEY_VAULT_NAME") ?? _configuration["KEY_VAULT_NAME"];
             if (string.IsNullOrWhiteSpace(vaultName) ||
-                !Regex.IsMatch(vaultName, @"\A[a-zA-Z0-9][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]\z") ||
+                !LicenseVerifier.VaultNameRegex().IsMatch(vaultName) ||
                 vaultName.Contains("--"))
             {
                 throw new InvalidOperationException("Set KEY_VAULT_NAME to a valid Azure Key Vault name.");
@@ -183,7 +183,7 @@ namespace SharpShift
             string defaultAnalysisFilename,
             ILogger logger)
         {
-            var (path, output, analysisOutput, clean, analyzeCloned, gitUrlsPath, tfvcUrlsPath, dependencyHealthOptions) = ParseArguments(args, defaultOutputFilename, defaultAnalysisFilename);
+            var (path, output, analysisOutput, clean, _, _, _, dependencyHealthOptions) = ParseArguments(args, defaultOutputFilename, defaultAnalysisFilename);
 
             return await AnalyzeEstate(path, output, analysisOutput, clean, logger, dependencyHealthOptions);
         }
@@ -464,13 +464,57 @@ namespace SharpShift
 
             // Instantiate the Semantic Kernel
             var kernel = new Kernel(provider);
+            var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            var projects = new Dictionary<string, List<string>>(pathComparer);
+            foreach (var solution in solutions)
+            {
+                foreach (var project in solution.Projects.Where(p =>
+                    Path.GetExtension(p.ProjectPath).Equals(".csproj", StringComparison.OrdinalIgnoreCase)))
+                {
+                    try
+                    {
+                        var projectPath = Path.GetFullPath(project.ProjectPath);
+                        if (!projects.TryGetValue(projectPath, out var projectSolutions))
+                            projects.Add(projectPath, projectSolutions = []);
+                        if (!projectSolutions.Contains(solution.SolutionName, StringComparer.Ordinal))
+                            projectSolutions.Add(solution.SolutionName);
+                    }
+                    catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+                    {
+                        logger.LogError(ex, "Error resolving project path: {ProjectPath}", project.ProjectPath);
+                        resultCode = 2;
+                    }
+                }
+            }
+
+            var candidates = new List<string>();
+            foreach (var project in projects.OrderBy(p => p.Key, pathComparer))
+            {
+                try
+                {
+                    var references = WcfProjectScanner.FindReferences(project.Key);
+                    if (references.Count == 0)
+                        continue;
+                    candidates.Add(project.Key);
+                    if(logger.IsEnabled(LogLevel.Information))
+                    {
+                        LogMessages.WcfCandidateProject(logger, project.Key, string.Join(", ", references), string.Join(", ", project.Value));
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or InvalidDataException)
+                {
+                    LogMessages.ErrorInspectingProjectForWcfReferences(logger, project.Key, ex.Message);
+                    resultCode = 2;
+                }
+            }
+            LogMessages.FoundWcfCandidateProjects(logger, candidates.Count);
 
             foreach (var solution in solutions)
             {
-                logger.LogInformation("Assessing solution: {SolutionPath}", solution.SolutionName);
+                LogMessages.AssessingSolution(logger, solution.SolutionName);
                 foreach (var project in solution.Projects)
                 {
-                    logger.LogInformation("Assessing project: {ProjectPath}", project.ProjectPath);
+                    LogMessages.AssessingProject(logger, project.ProjectPath);
                     // Perform assessment logic here
                     var projectType = Path.GetExtension(project.ProjectPath).ToLowerInvariant();
                     var projectDirectory = File.Exists(project.ProjectPath)
@@ -483,7 +527,7 @@ namespace SharpShift
                         var sourceFiles = Directory.EnumerateFiles(projectDirectory, "*.*", SearchOption.AllDirectories)
                             .Where(f => sourceExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()))
                             .ToList();
-                        logger.LogInformation("Found {FileCount} source files in project: {ProjectPath}", sourceFiles.Count(), project.ProjectPath);
+                        LogMessages.FoundSourceFiles(logger, sourceFiles.Count, project.ProjectPath);
 
                         var options = new ParallelOptions { MaxDegreeOfParallelism = 4 };   // keep low for OpenAI rate limits
 
@@ -491,13 +535,13 @@ namespace SharpShift
                         {
                             try
                             {
-                                logger.LogInformation("Assessing source file: {SourceFilePath}", sourceFile);
+                                LogMessages.AssessingSourceFile(logger, sourceFile);
                                 foreach (var finding in await assessor(kernel, sourceFile))
                                     findings.Add(finding);
                             }
                             catch (Exception ex)
                             {
-                                logger.LogError(ex, "Error assessing source file: {SourceFilePath}, {Message}", sourceFile, ex.Message);
+                                LogMessages.ErrorAssessingSourceFile(logger, sourceFile, ex.Message);
                                 Interlocked.CompareExchange(ref resultCode, 1, 0);   // don't overwrite a code 2
                             }
                         });
@@ -505,16 +549,55 @@ namespace SharpShift
                     }
                     catch (Exception ex)
                     {
-                        logger.LogError(ex, "Error determining assessor for project type: {ProjectType}, {Message}", projectType, ex.Message);
+                        LogMessages.ErrorDeterminingAssessor(logger, projectType, ex.Message);
                         Interlocked.Exchange(ref resultCode, 2);
                     }
                     // For example, check for specific dependencies, configurations, etc.
                 }
             }
 
+            var wcfSources = new Dictionary<string, List<string>>(pathComparer);
+            foreach (var candidate in candidates)
+            {
+                try
+                {
+                    var sourceFiles = WcfProjectScanner.FindSourceFiles(candidate, warning =>
+                    {
+                        LogMessages.WcfSourceSelectionWarning(logger, candidate, warning);
+                        Interlocked.CompareExchange(ref resultCode, 1, 0);
+                    });
+                    foreach (var source in sourceFiles)
+                    {
+                        if (!wcfSources.TryGetValue(source, out var sourceProjects))
+                            wcfSources.Add(source, sourceProjects = []);
+                        sourceProjects.Add(candidate);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or InvalidDataException or ArgumentException or NotSupportedException)
+                {
+                    LogMessages.ErrorSelectingWcfSourceFiles(logger, candidate, ex.Message);
+                    resultCode = 2;
+                }
+            }
+
+            await Parallel.ForEachAsync(wcfSources, new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (source, ct) =>
+            {
+                try
+                {
+                    LogMessages.AssessingWcfSourceFile(logger, source.Key, string.Join(", ", source.Value));
+                    foreach (var finding in await CodeAssessorRules.AssessForWcfAsync(source.Key, kernel, ct))
+                        findings.Add(finding);
+                }
+                catch (Exception ex)
+                {
+                    LogMessages.ErrorAssessingWcfSourceFile(logger, source.Key, ex.Message);
+                    Interlocked.CompareExchange(ref resultCode, 1, 0);
+                }
+            });
+
             var json = JsonSerializer.Serialize(findings, _jsonOptions);
             File.WriteAllText(Path.Combine(path, defaultAssessmentFilename), json);
-            LogMessages.WritingInventory(logger ?? throw new ArgumentNullException(nameof(logger)), defaultAssessmentFilename);
+            LogMessages.WritingAssessmentResults(logger ?? throw new ArgumentNullException(nameof(logger)), defaultAssessmentFilename);
             return resultCode;
         }
 

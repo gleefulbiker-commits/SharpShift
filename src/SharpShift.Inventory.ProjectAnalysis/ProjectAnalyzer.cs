@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using SharpShift.Inventory.Core.Interfaces;
 using SharpShift.Inventory.Core.Models;
 using SharpShift.Inventory.DependencyAnalysis;
+using SharpShift.LoggerMessages;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -44,10 +45,6 @@ public static class ProjectAnalyzer
         {
             foreach (var solution in solutions)
             {
-                //foreach (var project in solution.Projects)
-                //{
-                //    var result = await DependencyAnalyzer.AnalyzeAsync(logger, project);
-                //}
                 var options = new ParallelOptions { MaxDegreeOfParallelism = 10 };
 
                 await Parallel.ForEachAsync(solution.Projects, options, async (project, cancellationToken) =>
@@ -55,20 +52,22 @@ public static class ProjectAnalyzer
                     try
                     {
                         var result = await DependencyAnalyzer.AnalyzeAsync(logger, project);
-                        results.Add(result);
+                        if (result is not null)
+                        {
+                            results.Add(result);
+                        }
                     }
                     catch (Exception ex)
                     {
-                        var exceptionMessage = $"Failed to analyze project {project.ProjectPath}. Error: {ex.Message}";
-                        logger.LogError(ex, exceptionMessage);
+                        LogMessages.ProjectAnalysisFailed(logger, project.ProjectPath, ex.Message);
                     }
                 });
             }
 
             var aggregatedResult = new ProjectAnalysisResult
             {
-                Dependencies = new Dictionary<string, DependencySummary>(),
-                RiskFindings = new List<RiskFinding>()
+                Dependencies = [],
+                RiskFindings = []
             };
 
             foreach (var result in results)
@@ -82,9 +81,9 @@ public static class ProjectAnalyzer
                     else
                     {
                         existingDep.TotalInstances += dep.Value.TotalInstances;
-                        foreach (var version in dep.Value.Version)
+                        foreach (var version in dep.Value.Version!)
                         {
-                            if (existingDep.Version.TryGetValue(version.Key, out var count))
+                            if (existingDep.Version!.TryGetValue(version.Key, out var count))
                             {
                                 existingDep.Version[version.Key] += version.Value;
                             }

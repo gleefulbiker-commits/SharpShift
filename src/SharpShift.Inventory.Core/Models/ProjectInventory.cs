@@ -13,6 +13,8 @@ namespace SharpShift.Inventory.Core.Models
             ".NET Standard"
         ];
 
+        public const string SolutionFolderTypeGuid = "{2150E333-8FDC-42A3-9474-1A3956D46DE8}";
+
         /// <summary>
         /// Detected project ID.
         /// </summary>

@@ -13,20 +13,15 @@ using System.Text.RegularExpressions;
 
 //static async Task<IResult> Main(string[] args)
 //{
-    var services = new ServiceCollection();
-    services.AddLogging(builder =>
+    var builder = WebApplication.CreateBuilder(args);
+    builder.Logging.SetMinimumLevel(LogLevel.Information);
+    builder.Logging.AddSimpleConsole(options =>
     {
-        builder.SetMinimumLevel(LogLevel.Information);
-        builder.AddSimpleConsole(options =>
-        {
-            options.SingleLine = true;
-            options.TimestampFormat = "HH:mm:ss ";
-        });
+        options.SingleLine = true;
+        options.TimestampFormat = "HH:mm:ss ";
     });
-
-    using var provider = services.BuildServiceProvider();
-    var loggerFactory = provider.GetRequiredService<ILoggerFactory>();
-    var logger = loggerFactory.CreateLogger("SharpShift.Inventory.Licensing.Server");
+    var app = builder.Build();
+    var logger = app.Services.GetRequiredService<ILogger<Program>>();
 
 #if DEBUG
     Environment.SetEnvironmentVariable("SHARPSHIFT_LICENSE_PUBLIC_KEY_PATH", "C:\\secure\\license-public-key.pem");
@@ -34,8 +29,8 @@ using System.Text.RegularExpressions;
     Environment.SetEnvironmentVariable("SHARPSHIFT_LICENSE_STATUS_FILE", "C:\\secure\\status.json");
     Environment.SetEnvironmentVariable("SHARPSHIFT_LICENSE_REDIS_CONNECTION", "127.0.0.1:6379");
     Environment.SetEnvironmentVariable("KEY_VAULT_NAME", "sharpshift-kv");
-    Environment.SetEnvironmentVariable("PUBLIC_KEY_NAME", "public-key-pem");
-    Environment.SetEnvironmentVariable("PRIVATE_KEY_NAME", "private-key-pem");
+    Environment.SetEnvironmentVariable("PUBLIC_KEY_NAME", "public-key");
+    Environment.SetEnvironmentVariable("PRIVATE_KEY_NAME", "private-key");
 #endif
 
     var publicKeyPath = RequiredSetting("SHARPSHIFT_LICENSE_PUBLIC_KEY_PATH");
@@ -43,22 +38,20 @@ using System.Text.RegularExpressions;
     var statusFilePath = RequiredSetting("SHARPSHIFT_LICENSE_STATUS_FILE");
     var redisConnectionString = RequiredSetting("SHARPSHIFT_LICENSE_REDIS_CONNECTION");
 
-    var publicKey = await LicenseVerifier.LoadPublicKeyAsync(await File.ReadAllTextAsync(publicKeyPath));
-    var privateKey = await LicenseVerifier.LoadPublicKeyAsync(await File.ReadAllTextAsync(signingKeyPath));
+    var publicKey = await LicenseVerifier.LoadKvKeyAsync(RequiredSetting("PUBLIC_KEY_NAME"));
+    var privateKey = await LicenseVerifier.LoadKvKeyAsync(RequiredSetting("PRIVATE_KEY_NAME"));
     var signingKey = await LoadSigningKeyAsync(logger, signingKeyPath, publicKey, privateKey);
-    //var signingKey = ECDsa.Create();
-    //signingKey.ImportFromPem(await File.ReadAllTextAsync(signingKeyPath));
-    //if (signingKey.KeySize != 256)
-    //    throw new CryptographicException("The licensing signing key must use ECDSA P-256.");
-    //var signingPublicKey = signingKey.ExportParameters(false);
-    //var pinnedPublicKey = publicKey.ExportParameters(false);
-    //if (!CryptographicOperations.FixedTimeEquals(signingPublicKey.Q.X!, pinnedPublicKey.Q.X!)
-    //    || !CryptographicOperations.FixedTimeEquals(signingPublicKey.Q.Y!, pinnedPublicKey.Q.Y!))
-    //{
-    //    signingKey.Dispose();
-    //    publicKey.Dispose();
-    //    throw new CryptographicException("The server signing key does not match the pinned public key.");
-    //}
+
+    var publicParms = publicKey.ExportParameters(false);
+    var privateParms = privateKey.ExportParameters(false);
+    if (!CryptographicOperations.FixedTimeEquals(publicParms.Q.X!, privateParms.Q.X!)
+        || !CryptographicOperations.FixedTimeEquals(publicParms.Q.Y!, privateParms.Q.Y!))
+    {
+        signingKey.Dispose();
+        publicKey.Dispose();
+        privateKey.Dispose();
+        throw new CryptographicException("The server signing key does not match the pinned public key.");
+    }
 
     var redis = await ConnectionMultiplexer.ConnectAsync(redisConnectionString);
     var database = redis.GetDatabase();
@@ -67,8 +60,6 @@ using System.Text.RegularExpressions;
     var replayStore = new RedisRunTokenReplayStore(database);
     var runService = new LicenseRunService(signingKey, validator, replayStore);
     var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
-    var builder = WebApplication.CreateBuilder(args);
-    var app = builder.Build();
 
     app.MapGet("/status/{licenseId}", async (string licenseId, HttpContext context, ILogger<Program> logger) =>
     {
@@ -212,7 +203,7 @@ static async Task<ECDsa> LoadSigningKeyAsync(ILogger logger, string signingKeyPa
     string? portalPrivateKeyName = Environment.GetEnvironmentVariable("PRIVATE_KEY_NAME");
 
     if (string.IsNullOrWhiteSpace(vaultName) ||
-        !Regex.IsMatch(vaultName, @"\A[a-zA-Z0-9][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]\z") ||
+        !VaultNameRegex().IsMatch(vaultName) ||
         vaultName.Contains("--"))
     {
         Console.Error.WriteLine("Set KEY_VAULT_NAME to a valid Azure Key Vault name.");
@@ -220,14 +211,14 @@ static async Task<ECDsa> LoadSigningKeyAsync(ILogger logger, string signingKeyPa
     }
 
     if (string.IsNullOrWhiteSpace(portalPublicKeyName) ||
-        !Regex.IsMatch(portalPublicKeyName, @"\A[a-zA-Z0-9-]{1,127}\z"))
+        !PortalPublicKeyRegex().IsMatch(portalPublicKeyName))
     {
         Console.Error.WriteLine("Set PUBLIC_KEY_NAME to a valid Key Vault key name.");
         return null!;
     }
 
     if (string.IsNullOrWhiteSpace(portalPrivateKeyName) ||
-        !Regex.IsMatch(portalPrivateKeyName, @"\A[a-zA-Z0-9-]{1,127}\z"))
+        !PortalPrivateKeyRegex().IsMatch(portalPrivateKeyName))
     {
         Console.Error.WriteLine("Set PRIVATE_KEY_NAME to a valid Key Vault key name.");
         return null!;
@@ -269,12 +260,24 @@ static async Task<ECDsa> LoadSigningKeyAsync(ILogger logger, string signingKeyPa
     }
     catch (AuthenticationFailedException ex)
     {
-        logger.LogCritical($"Azure authentication failed: {ex.Message}");
+        LogMessages.AzureAuthenticationFailed(logger, ex.Message);
         return null!;
     }
     catch (RequestFailedException ex)
     {
-        logger.LogCritical($"Key Vault request failed (HTTP {ex.Status}, {ex.ErrorCode}): {ex.Message}");
+        LogMessages.KeyVaultRequestFailed(logger, ex.Status, ex.ErrorCode!, ex.Message);
         return null!;
     }
+}
+
+partial class Program
+{
+    [GeneratedRegex(@"\A[a-zA-Z0-9][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]\z")]
+    private static partial Regex VaultNameRegex();
+
+    [GeneratedRegex(@"\A[a-zA-Z0-9-]{1,127}\z")]
+    private static partial Regex PortalPublicKeyRegex();
+
+    [GeneratedRegex(@"\A[a-zA-Z0-9-]{1,127}\z")]
+    private static partial Regex PortalPrivateKeyRegex();
 }

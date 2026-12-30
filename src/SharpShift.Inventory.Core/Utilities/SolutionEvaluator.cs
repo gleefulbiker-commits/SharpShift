@@ -21,7 +21,7 @@ namespace SharpShift.Inventory.Core.Utilities
     {
         private static readonly JsonSerializerOptions _jsonOptions = new() { TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SolutionInventory?> _cache = new(StringComparer.OrdinalIgnoreCase);
-        
+
         [GeneratedRegex("Format Version\\s+(?<version>\\d+(?:\\.\\d+)+)", RegexOptions.Compiled)]
         public static partial Regex SlnVersionRegex();
 
@@ -87,6 +87,13 @@ namespace SharpShift.Inventory.Core.Utilities
             {
                 // Now scan for the project local path in the match groups. If found, add it to the solution inventory.
                 var projectTypeId = match.Groups["projecttypeid"].Value;
+
+                if (projectTypeId.Equals(ProjectInventory.SolutionFolderTypeGuid, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Skip solution folders
+                    continue;
+                }
+
                 var projectName = match.Groups["projectname"].Value;
                 var projectLocalPath = match.Groups["projectlocalpath"].Value;
                 var projectId = match.Groups["projectid"].Value;
